@@ -1,0 +1,127 @@
+set_qos_limit:
+  name: 设置设备限速
+  description: 设置单台设备的上行/下行最大速度（KB/s，0 表示无限制）。
+  fields:
+    mac:
+      name: MAC 地址
+      description: 目标设备 MAC（如 4C:03:4F:D9:1B:4C）
+      required: true
+      selector:
+        text:
+    up_kbps:
+      name: 上行上限 (KB/s)
+      description: 0 表示不限制
+      required: true
+      selector:
+        number:
+          min: 0
+          max: 100000000
+          unit_of_measurement: KB/s
+    down_kbps:
+      name: 下行上限 (KB/s)
+      description: 0 表示不限制
+      required: true
+      selector:
+        number:
+          min: 0
+          max: 100000000
+          unit_of_measurement: KB/s
+
+set_internet_access:
+  name: 设置设备上网权限
+  description: 允许或禁止某台设备访问网络（路由器 set_mac_filter）。
+  fields:
+    mac:
+      name: MAC 地址
+      required: true
+      selector:
+        text:
+    allow:
+      name: 允许上网
+      description: 开启表示允许，关闭表示禁止上网
+      required: true
+      selector:
+        boolean:
+
+set_quota:
+  name: 设置流量配额
+  description: 设置设备每日/每月流量配额（GB）；达到后自动禁止上网，次日/次月自动恢复。0 表示不限制。
+  fields:
+    macs:
+      name: 设备 MAC 列表
+      required: true
+      selector:
+        object:
+    daily_gb:
+      name: 每日配额 (GB)
+      selector:
+        number:
+          min: 0
+          max: 1000000
+          step: 0.01
+          unit_of_measurement: GB
+    monthly_gb:
+      name: 每月配额 (GB)
+      selector:
+        number:
+          min: 0
+          max: 1000000
+          step: 0.01
+          unit_of_measurement: GB
+
+set_schedule:
+  name: 设置定时断网
+  description: 设置设备在指定星期与时间段内禁止上网。
+  fields:
+    mac:
+      name: MAC 地址
+      required: true
+      selector:
+        text:
+    enabled:
+      name: 启用
+      required: true
+      selector:
+        boolean:
+    days:
+      name: 星期（0=周一 … 6=周日）
+      selector:
+        object:
+    start:
+      name: 开始时间 (HH:MM)
+      selector:
+        text:
+    end:
+      name: 结束时间 (HH:MM)
+      selector:
+        text:
+
+set_qos_switch:
+  name: QoS 总开关
+  description: 打开或关闭路由器的 QoS 智能限速引擎。
+  fields:
+    enabled:
+      name: 启用 QoS
+      required: true
+      selector:
+        boolean:
+
+set_wifi_feature:
+  name: 设置 Wi-Fi 功能开关
+  description: 切换 MLO（Wi-Fi 7 多链路）或 TWT 开关。
+  fields:
+    feature:
+      name: 功能
+      required: true
+      selector:
+        select:
+          options:
+            - label: MLO（Wi-Fi 7 多链路）
+              value: mlo
+            - label: TWT（目标唤醒时间）
+              value: twt
+    enabled:
+      name: 启用
+      required: true
+      selector:
+        boolean:

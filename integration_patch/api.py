@@ -100,6 +100,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
 import random
 import time
@@ -113,13 +114,20 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from .const import (
     API_DEVICE_LIST,
     API_HOSTAP_MLO,
+    API_HOSTAP_MLO_SET,
     API_INIT_INFO,
     API_LOGIN,
     API_LOGOUT,
-    API_REBOOT,
+    API_MAC_FILTER,
     API_NEWSTATUS,
+    API_QOS_INFO,
+    API_QOS_LIMITS,
+    API_QOS_SWITCH,
+    API_REBOOT,
     API_STATUS,
     API_SYSTEM_STATUS,
+    API_TWT_GET,
+    API_TWT_SET,
     API_WAN_INFO,
     API_WIFI_CLIENTS,
     API_WIFI_DETAIL,
@@ -1312,6 +1320,182 @@ class MiWiFiAPIClient:
         _LOGGER.error("Router reboot failed: %s", data)
         raise MiWiFiConnectionError(f"Reboot failed: {data}")
 
+    # ---- Local patch v2: control endpoints (QoS / access control / Wi-Fi switches) ----
+
+    @staticmethod
+    def _to_float(value: Any, default: float = 0.0) -> float:
+        """Best-effort float conversion for router fields (strings/numbers)."""
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return default
+
+    @staticmethod
+    def _fmt_kbps(value: Any) -> str:
+        """Format a KB/s limit the same way the router web form does (up to 2 decimals, 0=unlimited)."""
+        v = max(0.0, MiWiFiAPIClient._to_float(value, 0.0))
+        text = f"{v:.2f}".rstrip("0").rstrip(".")
+        return text if text else "0"
+
+    async def _api_request(
+        self,
+        method: str,
+        endpoint: str,
+        params: dict[str, Any] | None = None,
+        data: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Authenticated GET/POST request with stok re-auth (mirrors _api_get)."""
+        stok = await self._ensure_stok()
+        session = self._get_session()
+        kwargs: dict[str, Any] = {"timeout": aiohttp.ClientTimeout(total=REQUEST_TIMEOUT)}
+        if params:
+            kwargs["params"] = params
+        if data is not None:
+            kwargs["data"] = data
+
+        async def _do_request(tok: str) -> dict[str, Any]:
+            url = f"{self._base_url}/cgi-bin/luci/;stok={tok}{endpoint}"
+            async with session.request(method, url, **kwargs) as resp:
+                if resp.status == 401 or resp.status == 403:
+                    raise MiWiFiConnectionError(f"AUTH:{resp.status}")
+                if resp.status != 200:
+                    text = await resp.text()
+                    raise MiWiFiConnectionError(
+                        f"API error: {endpoint} returned status {resp.status}: {text[:160]}"
+                    )
+                return await resp.json(content_type=None)
+
+        try:
+            try:
+                result = await _do_request(stok)
+            except MiWiFiConnectionError as err:
+                if not str(err).startswith("AUTH:"):
+                    raise
+                _LOGGER.info("Stok rejected for %s %s, re-authenticating", method, endpoint)
+                self._stok = None
+                stok = await self._ensure_stok()
+                result = await _do_request(stok)
+        except aiohttp.ClientError as err:
+            self._stok = None
+            raise MiWiFiConnectionError(f"API request failed: {err}") from err
+
+        if isinstance(result, dict) and result.get("code") == 401:
+            self._stok = None
+            stok = await self._ensure_stok()
+            try:
+                result = await _do_request(stok)
+            except aiohttp.ClientError as err:
+                self._stok = None
+                raise MiWiFiConnectionError(f"API retry failed: {err}") from err
+        return result
+
+    async def get_qos_info(self) -> dict[str, Any]:
+        """Read QoS state + per-device speed limits (KB/s, 0 = unlimited)."""
+        data = await self._api_get(API_QOS_INFO)
+        status = data.get("status", {}) if isinstance(data, dict) else {}
+        devices: dict[str, dict[str, Any]] = {}
+        for item in (data.get("list") or []) if isinstance(data, dict) else []:
+            if not isinstance(item, dict):
+                continue
+            mac = str(item.get("mac", "")).upper()
+            if not mac:
+                continue
+            qos = item.get("qos") if isinstance(item.get("qos"), dict) else {}
+            stats = item.get("statistics") if isinstance(item.get("statistics"), dict) else {}
+            devices[mac] = {
+                "name": str(item.get("name") or item.get("hostname") or ""),
+                "ip": str(item.get("ip", "") or ""),
+                "type": str(item.get("type", "") or ""),
+                "online": str(item.get("online", 0)) == "1",
+                "up": round(self._to_float(qos.get("upmax", 0)), 2),
+                "down": round(self._to_float(qos.get("downmax", 0)), 2),
+                "upspeed": self._to_float(stats.get("upspeed", 0)),
+                "downspeed": self._to_float(stats.get("downspeed", 0)),
+            }
+        try:
+            mode = int(status.get("mode", 3))
+        except (TypeError, ValueError):
+            mode = 3
+        return {
+            "on": str(status.get("on", 0)) == "1",
+            "mode": mode,
+            "devices": devices,
+        }
+
+    async def set_qos_limit(self, mac: str, up_kbps: float, down_kbps: float) -> dict[str, Any]:
+        """Set per-device upload/download speed limit in KB/s (0 = unlimited).
+
+        The router web UI submits the whole device table to /api/misystem/qos_limits,
+        so we re-read qos_info first and preserve every other device's current limit.
+        """
+        mac = mac.upper()
+        data = await self._api_get(API_QOS_INFO)
+        items = data.get("list") or [] if isinstance(data, dict) else []
+        payload: list[dict[str, str]] = []
+        found = False
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            item_mac = str(item.get("mac", "")).upper()
+            qos = item.get("qos") if isinstance(item.get("qos"), dict) else {}
+            up = self._to_float(qos.get("upmax", 0))
+            down = self._to_float(qos.get("downmax", 0))
+            if item_mac == mac:
+                up = max(0.0, float(up_kbps))
+                down = max(0.0, float(down_kbps))
+                found = True
+            payload.append({
+                "mac": str(item.get("mac", "")),
+                "maxup": self._fmt_kbps(up),
+                "maxdown": self._fmt_kbps(down),
+            })
+        if not found:
+            raise MiWiFiConnectionError(f"设备 {mac} 不在路由器限速列表中（可能已离线）")
+        resp = await self._api_request(
+            "POST",
+            API_QOS_LIMITS,
+            data={"data": json.dumps(payload, separators=(",", ":"), ensure_ascii=False)},
+        )
+        if not isinstance(resp, dict) or resp.get("code") != 0:
+            raise MiWiFiConnectionError(f"设置限速失败: {resp}")
+        return {"code": 0, "mac": mac, "up": round(float(up_kbps), 2), "down": round(float(down_kbps), 2)}
+
+    async def set_qos_switch(self, enabled: bool) -> dict[str, Any]:
+        """Turn the router QoS engine on/off."""
+        resp = await self._api_request("GET", API_QOS_SWITCH, params={"on": 1 if enabled else 0})
+        if not isinstance(resp, dict) or resp.get("code") != 0:
+            raise MiWiFiConnectionError(f"切换 QoS 开关失败: {resp}")
+        return {"code": 0, "on": bool(enabled)}
+
+    async def set_mac_filter(self, mac: str, allow: bool) -> dict[str, Any]:
+        """Allow/block a device's internet access (authority.wan) via set_mac_filter."""
+        resp = await self._api_request(
+            "GET", API_MAC_FILTER, params={"mac": mac.upper(), "wan": 1 if allow else 0}
+        )
+        if not isinstance(resp, dict) or resp.get("code") != 0:
+            raise MiWiFiConnectionError(f"设置设备上网权限失败: {resp}")
+        return {"code": 0, "mac": mac.upper(), "allow": bool(allow)}
+
+    async def get_twt(self) -> dict[str, Any]:
+        """Read TWT (Target Wake Time) state."""
+        data = await self._api_get(API_TWT_GET)
+        return {"enabled": str(data.get("status", 0)) == "1"}
+
+    async def set_twt(self, enabled: bool) -> dict[str, Any]:
+        """Enable/disable TWT."""
+        resp = await self._api_request("POST", API_TWT_SET, data={"on": 1 if enabled else 0})
+        if not isinstance(resp, dict) or resp.get("code") != 0:
+            raise MiWiFiConnectionError(f"设置 TWT 失败: {resp}")
+        return {"code": 0, "enabled": bool(enabled)}
+
+    async def set_mlo(self, enabled: bool) -> dict[str, Any]:
+        """Enable/disable MLO (Wi-Fi 7 multi-link operation). May restart Wi-Fi."""
+        resp = await self._api_request(
+            "POST", API_HOSTAP_MLO_SET, data={"mlo_enable": 1 if enabled else 0}
+        )
+        if not isinstance(resp, dict) or resp.get("code") != 0:
+            raise MiWiFiConnectionError(f"设置 MLO 失败: {resp}")
+        return {"code": 0, "enabled": bool(enabled)}
 
     async def test_connection(self) -> bool:
         """Test if we can connect and authenticate with the router.

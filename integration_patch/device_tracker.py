@@ -277,6 +277,20 @@ class MiWiFiDeviceTracker(CoordinatorEntity[MiWiFiCoordinator], TrackerEntity):
         if "hostname" in self._dev_data and self._dev_data["hostname"]:
             attrs["hostname"] = self._dev_data["hostname"]
 
+        # Local patch v2: internet access authority + current QoS speed limits
+        try:
+            auth = self._dev_data.get("authority")
+            wan_allowed = True
+            if isinstance(auth, dict):
+                wan_allowed = str(auth.get("wan", 1)) != "0"
+            attrs["wan_allowed"] = wan_allowed
+            qos_extra = (self.coordinator.router_data.extra or {}).get("qos") or {}
+            qdev = (qos_extra.get("devices") or {}).get(self._mac.upper()) or {}
+            attrs["qos_up"] = round(float(qdev.get("up", 0) or 0), 2)
+            attrs["qos_down"] = round(float(qdev.get("down", 0) or 0), 2)
+        except Exception:  # noqa: BLE001
+            pass
+
         # Local patch: access type (wired / wifi) + Wi-Fi band / signal / SSID
         try:
             extra = self.coordinator.router_data.extra or {}

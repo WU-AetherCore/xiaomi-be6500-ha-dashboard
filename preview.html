@@ -174,6 +174,24 @@ Object.assign(states[PREFIX + 'online_devices'].attributes, {
   ],
   /* 真实 BE6500 未开启 MLO 时 mlo_enable=0，加上 ?mlo=1 可预览已开启 Wi-Fi 7 的样式 */
   mlo: { enabled: new URLSearchParams(location.search).get('mlo') === '1', supported: true },
+  twt: { enabled: new URLSearchParams(location.search).get('twt') === '1' },
+  qos: {
+    on: new URLSearchParams(location.search).get('qosoff') !== '1',
+    mode: 3,
+    limits: {
+      '1C:42:7D:3F:8C:17': { up: 128, down: 512 },
+      '4C:03:4F:D9:1B:4C': { up: 0, down: 0 },
+      '2C:CF:67:36:67:DA': { up: 0, down: 0 },
+      '44:37:0B:1A:58:57': { up: 0, down: 0 },
+      '98:E0:81:19:D7:DB': { up: 0, down: 0 },
+      'E4:FE:43:44:28:A8': { up: 0, down: 0 },
+      '14:D8:81:76:A5:36': { up: 0, down: 0 },
+      '00:95:69:79:1C:E8': { up: 0, down: 0 },
+      '12:C1:C6:C8:1F:C3': { up: 0, down: 0 },
+      'DE:E1:07:48:3F:BA': { up: 0, down: 0 },
+    },
+  },
+  control: {},
 });
 st(PREFIX + 'cpu_load', 0, '%', FN + 'CPU 负载');
 Object.assign(states[PREFIX + 'cpu_load'].attributes, { cores: 4, frequency: '1100MHz' });
@@ -215,11 +233,90 @@ for (const d of allDevs) {
   };
 }
 
+/* ---- mock 管控数据（simulate 集成 control 属性 + callService） ---- */
+const OA = states[PREFIX + 'online_devices'].attributes;
+const ctlName = {};
+for (const d of allDevs) ctlName[d.mac] = d.label;
+function ctlDev(mac) {
+  const m = String(mac || '').toUpperCase();
+  if (!OA.control[m]) {
+    OA.control[m] = {
+      name: ctlName[m] || m, wan_allowed: true, qos_up: 0, qos_down: 0,
+      daily_gb: 0, monthly_gb: 0, day_bytes: 0, month_bytes: 0,
+      schedule: { enabled: false, days: [], start: '', end: '' },
+      auto_blocked: false, block_reason: '',
+    };
+  }
+  return OA.control[m];
+}
+// 预置 5 类策略各一台，便于预览/验收
+Object.assign(ctlDev('1C:42:7D:3F:8C:17'), { name: 'OPPO-A5', qos_up: 128, qos_down: 512 });
+Object.assign(ctlDev('4C:03:4F:D9:1B:4C'), { name: 'wu', daily_gb: 5, monthly_gb: 100, day_bytes: 1.28e9, month_bytes: 23.4e9 });
+Object.assign(ctlDev('14:D8:81:76:A5:36'), { name: 'cuco-plug-v3_mibtA536', schedule: { enabled: true, days: [0, 1, 2, 3, 4], start: '22:00', end: '07:00' } });
+Object.assign(ctlDev('00:95:69:79:1C:E8'), { name: '未知设备100', wan_allowed: false, auto_blocked: true, block_reason: 'schedule' });
+Object.assign(ctlDev('12:C1:C6:C8:1F:C3'), { name: '小米17Pro-1', monthly_gb: 30, month_bytes: 4.2e9 });
+Object.assign(ctlDev('DE:E1:07:48:3F:BA'), { name: '小米17Pro-2', monthly_gb: 30, month_bytes: 4.2e9 });
+
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+const pushHass = () => { card.hass = mockHass; };
+
 /* ---- mock hass ---- */
 const mockHass = {
   states,
   language: 'zh-Hans',
+  callService: async (domain, service, data) => {
+    await sleep(220);
+    if (domain !== 'miwifi_router') return {};
+    const d = data || {};
+    const mac = String(d.mac || '').toUpperCase();
+    if (service === 'set_qos_limit') {
+      const c = ctlDev(mac);
+      c.qos_up = Number(d.up_kbps) || 0;
+      c.qos_down = Number(d.down_kbps) || 0;
+      OA.qos.limits[mac] = { up: c.qos_up, down: c.qos_down };
+    } else if (service === 'set_internet_access') {
+      ctlDev(mac).wan_allowed = !!d.allow;
+      ctlDev(mac).auto_blocked = false;
+      ctlDev(mac).block_reason = '';
+    } else if (service === 'set_quota') {
+      for (const m of (d.macs || [])) {
+        const c = ctlDev(m);
+        c.daily_gb = Number(d.daily_gb) || 0;
+        c.monthly_gb = Number(d.monthly_gb) || 0;
+        const dayGb = (c.day_bytes || 0) / 1e9, monGb = (c.month_bytes || 0) / 1e9;
+        if ((c.daily_gb > 0 && dayGb >= c.daily_gb) || (c.monthly_gb > 0 && monGb >= c.monthly_gb)) {
+          c.auto_blocked = true;
+          c.block_reason = (c.daily_gb > 0 && dayGb >= c.daily_gb) ? 'quota_daily' : 'quota_monthly';
+          c.wan_allowed = false;
+        } else {
+          c.auto_blocked = false; c.block_reason = '';
+        }
+      }
+    } else if (service === 'set_schedule') {
+      const c = ctlDev(mac);
+      c.schedule = {
+        enabled: !!d.enabled,
+        days: Array.isArray(d.days) ? d.days.map(Number) : [],
+        start: d.start || '22:00',
+        end: d.end || '07:00',
+      };
+      if (d.enabled && !c.wan_allowed) { /* keep blocked */ }
+      if (d.enabled) { c.auto_blocked = true; c.block_reason = 'schedule'; c.wan_allowed = false; }
+      else if (c.block_reason === 'schedule') { c.auto_blocked = false; c.block_reason = ''; c.wan_allowed = true; }
+    } else if (service === 'set_qos_switch') {
+      OA.qos.on = !!d.enabled;
+    } else if (service === 'set_wifi_feature') {
+      if (d.feature === 'twt') OA.twt.enabled = !!d.enabled;
+      if (d.feature === 'mlo') OA.mlo.enabled = !!d.enabled;
+    }
+    pushHass();
+    return {};
+  },
   callWS: (msg) => {
+    if (msg.type === 'homeassistant/update_entity') {
+      setTimeout(pushHass, 60);
+      return Promise.resolve({});
+    }
     if (msg.type === 'recorder/statistics_during_period') {
       let src;
       if (msg.period === '5minute') src = (msg.types || []).includes('change') ? min5Series : rtSeries;
@@ -250,6 +347,8 @@ if (q.get('custom')) {
 }
 if (q.get('dev')) { card._selected = q.get('dev'); card._render(); }
 if (q.get('set')) { card._settingsOpen = true; card._render(); }
+if (q.get('tab')) { card._tab = q.get('tab'); card._render(); }
+if (q.get('ctl')) { card._openCtl(q.get('ctl')); }
 if (q.get('debug')) {
   setTimeout(() => {
     const sr = card.shadowRoot;

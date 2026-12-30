@@ -4,7 +4,7 @@
  * 数据源：HA recorder 长期统计（statistics_during_period）
  */
 
-const VERSION = '1.7.0';
+const VERSION = '2.0.1';
 
 /* ------------------------------------------------------------------ */
 /* 常量                                                                */
@@ -87,6 +87,15 @@ const ICONS = {
   wifi: '<path d="M2.5 9a15 15 0 0 1 19 0"/><path d="M5.5 12.5a10 10 0 0 1 13 0"/><path d="M8.5 16a5 5 0 0 1 7 0"/><circle cx="12" cy="19.2" r="1"/>',
   lan: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 9h10M7 13h4M15 13h2"/>',
   edit: '<path d="M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17v3z"/><path d="M13.5 6.5l3 3"/>',
+  grid: '<rect x="3" y="3" width="7.5" height="7.5" rx="2"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="2"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="2"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="2"/>',
+  list: '<path d="M8 6h12M8 12h12M8 18h12"/><circle cx="3.5" cy="6" r="1.2"/><circle cx="3.5" cy="12" r="1.2"/><circle cx="3.5" cy="18" r="1.2"/>',
+  sliders: '<path d="M4 6h8M16 6h4M4 12h2M10 12h10M4 18h10M18 18h2"/><circle cx="14" cy="6" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="16" cy="18" r="2"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2.8v2.4M12 18.8v2.4M4.5 7.5l2.1 1.2M17.4 15.3l2.1 1.2M4.5 16.5l2.1-1.2M17.4 8.7l2.1-1.2"/>',
+  shield: '<path d="M12 3l7 3v5.5c0 4.6-2.9 7.8-7 9.5-4.1-1.7-7-4.9-7-9.5V6z"/><path d="M9 12l2 2 4-4"/>',
+  ban: '<circle cx="12" cy="12" r="9"/><path d="M5.6 5.6l12.8 12.8"/>',
+  moon: '<path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/>',
+  speed: '<path d="M12 13.5l4.2-4.2"/><path d="M3.5 18a9 9 0 1 1 17 0"/><circle cx="12" cy="13.5" r="1.3"/>',
+  back: '<path d="M15 5l-7 7 7 7"/>',
 };
 
 /* ------------------------------------------------------------------ */
@@ -393,6 +402,76 @@ function wifiTag(w, mlo) {
 }
 
 /* ------------------------------------------------------------------ */
+/* v2.0 设备管控小工具                                                  */
+/* ------------------------------------------------------------------ */
+
+const DAY_NAMES = ['一', '二', '三', '四', '五', '六', '日']; // 0=周一 … 6=周日
+const QOS_MODE = { 0: '自动模式', 1: '优先级模式', 2: '手工限速', 3: '自动模式' };
+const REASON_LABEL = { quota_daily: '今日配额已用完', quota_monthly: '本月配额已用完', schedule: '定时断网时段' };
+const POLICY_SVC = 'miwifi_router';
+
+// 路由器限速单位 KB/s（0=无限制）→ 友好文本
+function fmtKbps(v) {
+  const n = Number(v) || 0;
+  if (n <= 0) return '不限';
+  if (n >= 1000) return (n / 1000).toFixed(n >= 10000 ? 0 : 1) + ' MB/s';
+  return (n >= 100 ? n.toFixed(0) : n.toFixed(1)) + ' KB/s';
+}
+function normMac(m) { return String(m || '').trim().toUpperCase(); }
+
+// 汇总一台设备（单/多 MAC）的管控策略
+function ctlAgg(dev, cmap) {
+  const out = {
+    macs: [], wan_allowed: true, qos_up: 0, qos_down: 0, daily_gb: 0, monthly_gb: 0,
+    day_bytes: 0, month_bytes: 0, schedule: { enabled: false, days: [], start: '', end: '' },
+    auto_blocked: false, block_reason: '', hasPolicy: false, hasQuota: false,
+  };
+  const map = cmap || {};
+  const members = (dev && dev.members) || [];
+  let schSet = false;
+  for (const m of members) {
+    const mac = normMac(m.mac);
+    if (!mac) continue;
+    out.macs.push(mac);
+    const c = map[mac];
+    if (!c) continue;
+    if (c.wan_allowed === false) out.wan_allowed = false;
+    if ((c.qos_up || 0) > out.qos_up) out.qos_up = Number(c.qos_up) || 0;
+    if ((c.qos_down || 0) > out.qos_down) out.qos_down = Number(c.qos_down) || 0;
+    if ((c.daily_gb || 0) > out.daily_gb) out.daily_gb = Number(c.daily_gb) || 0;
+    if ((c.monthly_gb || 0) > out.monthly_gb) out.monthly_gb = Number(c.monthly_gb) || 0;
+    out.day_bytes += Number(c.day_bytes) || 0;
+    out.month_bytes += Number(c.month_bytes) || 0;
+    if (c.auto_blocked) out.auto_blocked = true;
+    if (c.block_reason && !out.block_reason) out.block_reason = c.block_reason;
+    const s = c.schedule || {};
+    if (s.enabled || s.start || (s.days && s.days.length)) {
+      if (!schSet) { out.schedule = { enabled: !!s.enabled, days: (s.days || []).slice(), start: s.start || '', end: s.end || '' }; schSet = true; }
+      else if (s.enabled) out.schedule.enabled = true;
+    }
+  }
+  out.hasQuota = out.daily_gb > 0 || out.monthly_gb > 0;
+  out.hasPolicy = !!(out.qos_up || out.qos_down || out.hasQuota || out.schedule.enabled || !out.wan_allowed || out.block_reason);
+  return out;
+}
+
+// 设备管控状态徽标（卡片 / 列表 / 详情共用）
+function policyChips(agg, compact) {
+  const p = agg;
+  if (!p) return '';
+  const chips = [];
+  if (p.block_reason) chips.push(`<span class="pol-chip bad">${icon('ban', 10)}${compact ? '已断网' : (REASON_LABEL[p.block_reason] || '自动断网')}</span>`);
+  else if (!p.wan_allowed) chips.push(`<span class="pol-chip bad">${icon('ban', 10)}禁止上网</span>`);
+  if (p.qos_up || p.qos_down) chips.push(`<span class="pol-chip lim">${icon('speed', 10)}限速 ↓${fmtKbps(p.qos_down)} ↑${fmtKbps(p.qos_up)}</span>`);
+  if (p.daily_gb > 0) chips.push(`<span class="pol-chip quota">${icon('shield', 10)}日配额 ${p.daily_gb}GB</span>`);
+  else if (p.monthly_gb > 0) chips.push(`<span class="pol-chip quota">${icon('shield', 10)}月配额 ${p.monthly_gb}GB</span>`);
+  if (p.monthly_gb > 0 && p.daily_gb > 0) chips.push(`<span class="pol-chip quota">${icon('shield', 10)}月配额 ${p.monthly_gb}GB</span>`);
+  if (p.schedule.enabled) chips.push(`<span class="pol-chip sched">${icon('moon', 10)}定时 ${p.schedule.start}-${p.schedule.end}</span>`);
+  if (!chips.length) return '';
+  return `<span class="pol-chips">${chips.join('')}</span>`;
+}
+
+/* ------------------------------------------------------------------ */
 /* 图表构建（返回 SVG 字符串 + hover 元数据）                           */
 /* ------------------------------------------------------------------ */
 
@@ -622,6 +701,17 @@ class NetworkTrafficCard extends HTMLElement {
     this._detailRange = 'today';
     this._detailChart = 'area';
     this._detail = null;
+    this._tab = 'overview';
+    this._ctlKey = null;
+    this._ctlMsg = '';
+    this._ctlErr = false;
+    this._ctlBusy = false;
+    this._ctlForm = null;
+    this._netMsg = '';
+    this._netErr = false;
+    this._netBusy = false;
+    this._mloConfirm = false;
+    this._csig = null;
     this._rankMode = 'dl';
     this._selected = null;
     this._pref = { ts: 0 };
@@ -647,7 +737,10 @@ class NetworkTrafficCard extends HTMLElement {
     };
     this._onKey = (e) => {
       if (e.key !== 'Escape') return;
-      if (this._renameKey) { this._renameKey = null; this._renameMsg = ''; this._render(); }
+      // 弹出层是原生 modal <dialog>，Esc 由 dialog 的 cancel 事件关闭（避免重复渲染）
+      if (this.shadowRoot && this.shadowRoot.querySelector('dialog.rn-dlg[open]')) return;
+      if (this._ctlKey) { this._ctlKey = null; this._ctlMsg = ''; this._render(); }
+      else if (this._renameKey) { this._renameKey = null; this._renameMsg = ''; this._render(); }
       else if (this._settingsOpen) { this._settingsOpen = false; this._setMsg = ''; this._render(); }
       else if (this._detailKey) { this._detailKey = null; this._detail = null; this._render(); }
       else if (this._selected) { this._selected = null; this._render(); }
@@ -711,6 +804,7 @@ class NetworkTrafficCard extends HTMLElement {
       if (typeof st.showOnline === 'boolean') { this._settings.showOnline = st.showOnline; any = true; }
     }
     if (p.rankMode === 'dl' || p.rankMode === 'ul') { this._rankMode = p.rankMode; any = true; }
+    if (['overview', 'devices', 'network'].includes(p.tab)) { this._tab = p.tab; any = true; }
     if (p.detailChart === 'area' || p.detailChart === 'bar') { this._detailChart = p.detailChart; any = true; }
     if (typeof p.selected === 'string') { this._selected = p.selected || null; any = true; }
     if (p.aliases && typeof p.aliases === 'object') {
@@ -741,6 +835,7 @@ class NetworkTrafficCard extends HTMLElement {
         showOnline: this._settings.showOnline !== false,
       },
       rankMode: this._rankMode,
+      tab: this._tab,
       detailChart: this._detailChart,
       selected: this._selected || '',
       aliases: { ...this._aliases },
@@ -835,6 +930,12 @@ class NetworkTrafficCard extends HTMLElement {
     for (const mac of Object.keys(tm)) if (tm[mac].online) tsig += mac + ',';
     if (this._tsig === null) this._tsig = tsig;
     else if (tsig !== this._tsig) { this._tsig = tsig; if (this._view) this._render(); }
+    // 集成管控属性变化签名（限速 / 禁网 / 配额 / 定时 / QoS 开关 / TWT / MLO）
+    const oa0 = (hass.states[WAN.online] && hass.states[WAN.online].attributes) || {};
+    let csig = '';
+    try { csig = JSON.stringify({ c: oa0.control || null, q: oa0.qos || null, t: oa0.twt || null, m: oa0.mlo || null }); } catch (e) { csig = ''; }
+    if (this._csig === null) this._csig = csig;
+    else if (csig !== this._csig) { this._csig = csig; if (this._view) this._render(); }
     if (changed) {
       this._devices = devs;
       this._applyAliases();
@@ -1204,6 +1305,58 @@ class NetworkTrafficCard extends HTMLElement {
       temp: tSt ? parseFloat(tSt.state) : NaN,
     };
 
+    // 设备管控（v2.0）：集成 control / qos / twt 属性 → 以大写 MAC 为索引
+    const ctrlRaw = (oa.control && typeof oa.control === 'object') ? oa.control : {};
+    const cmap = {};
+    for (const [mac, c] of Object.entries(ctrlRaw)) {
+      if (!c || typeof c !== 'object') continue;
+      cmap[normMac(mac)] = {
+        name: c.name || '',
+        wan_allowed: c.wan_allowed !== false,
+        qos_up: Number(c.qos_up) || 0,
+        qos_down: Number(c.qos_down) || 0,
+        daily_gb: Number(c.daily_gb) || 0,
+        monthly_gb: Number(c.monthly_gb) || 0,
+        day_bytes: Number(c.day_bytes) || 0,
+        month_bytes: Number(c.month_bytes) || 0,
+        auto_blocked: !!c.auto_blocked,
+        block_reason: c.block_reason || '',
+        schedule: (c.schedule && typeof c.schedule === 'object') ? {
+          enabled: !!c.schedule.enabled,
+          days: Array.isArray(c.schedule.days) ? c.schedule.days.map(Number).filter(x => x >= 0 && x <= 6) : [],
+          start: c.schedule.start || '',
+          end: c.schedule.end || '',
+        } : { enabled: false, days: [], start: '', end: '' },
+      };
+    }
+    const qosRaw = (oa.qos && typeof oa.qos === 'object') ? oa.qos : null;
+    const twtRaw = (oa.twt && typeof oa.twt === 'object') ? oa.twt : null;
+    if (qosRaw && qosRaw.limits && typeof qosRaw.limits === 'object') {
+      for (const [mac, l] of Object.entries(qosRaw.limits)) {
+        const m = normMac(mac);
+        const up = Number(l && l.up) || 0, down = Number(l && l.down) || 0;
+        if (!cmap[m]) {
+          cmap[m] = {
+            name: '', wan_allowed: true, qos_up: up, qos_down: down, daily_gb: 0, monthly_gb: 0,
+            day_bytes: 0, month_bytes: 0, auto_blocked: false, block_reason: '',
+            schedule: { enabled: false, days: [], start: '', end: '' },
+          };
+        } else if (!cmap[m].qos_up && !cmap[m].qos_down) {
+          cmap[m].qos_up = up; cmap[m].qos_down = down;
+        }
+      }
+    }
+    const ctrlAggMap = {};
+    for (const d of (this._devices || [])) ctrlAggMap[d.key] = ctlAgg(d, cmap);
+    const ctrl = {
+      map: cmap,
+      qosOn: qosRaw ? !!qosRaw.on : true,
+      qosMode: qosRaw ? (Number(qosRaw.mode) || 0) : 3,
+      qosKnown: !!qosRaw,
+      twt: twtRaw ? !!twtRaw.enabled : null,
+      mlo: mloRaw ? { enabled: !!mloRaw.enabled, supported: !!mloRaw.supported } : null,
+    };
+
     const allStats = (this._devices || []).map(d => {
       const tr = this._trendData(rng, d);
       let spark = tr.dl.map((v, i) => v + (tr.ul[i] || 0));
@@ -1309,6 +1462,7 @@ class NetworkTrafficCard extends HTMLElement {
       const m12r = { key: 'detail_12m', label: '近 12 个月', sub: '按月', bucket: 'month', startMs: m12s, endMs: nowMs + 1, rangeText: rangeText(m12s, nowMs + 1) };
       this._detail = {
         dev: detailDev, tr: trD, rng: rngD, track: track[detailDev.key] || null,
+        agg: ctrlAggMap[detailDev.key] || null,
         sums: { today: todayD, week: weekD, month: monthD, year: yearD, all: allD },
         months: this._trendData(m12r, detailDev),
       };
@@ -1317,7 +1471,7 @@ class NetworkTrafficCard extends HTMLElement {
     this._view = {
       range: rng, settings: stg, sel, trend, shown, devTrend, devStats, allStats, rank, rankMax, netTotal,
       hiddenCount: allStats.length - devStats.length,
-      track, onlineList, onlineCount, wifiOnline, wiredOnline, router,
+      track, onlineList, onlineCount, wifiOnline, wiredOnline, router, ctrl, ctrlAgg: ctrlAggMap,
       year: { labels: mLabels, dl: mDl, ul: mUl },
       rt: { labels: rtLabels, dl: rtDl, ul: rtUl },
       kpi: {
@@ -1338,10 +1492,70 @@ class NetworkTrafficCard extends HTMLElement {
     if (!this._hass) return;
     if (!this._devices) this._devices = discoverDevices(this._hass);
     this._prepare();
+    const keep = this._captureModal();
     this.shadowRoot.innerHTML = `<style>${this._css()}</style>${this._html()}`;
     this._drawCharts();
     this._bindEvents();
+    this._mountModals(keep);
     this._updateLive();
+  }
+
+  /* 原生 modal 弹窗：重渲染前后保留滚动位置与输入焦点，并以 showModal() 进入 top layer（背景 inert 不可操作） */
+  _captureModal() {
+    const sr = this.shadowRoot;
+    if (!sr) return null;
+    const pop = sr.querySelector('.ctl-pop');
+    if (!pop) return null;
+    const ae = sr.activeElement;
+    const out = { top: pop.scrollTop, key: this._ctlKey, focusF: '', selA: null, selB: null };
+    if (ae && pop.contains(ae) && ae.dataset && ae.dataset.ctlF) {
+      out.focusF = ae.dataset.ctlF;
+      try { out.selA = ae.selectionStart; out.selB = ae.selectionEnd; } catch (e) { /* number/time input 不支持 selection */ }
+    }
+    return out;
+  }
+
+  _mountModals(keep) {
+    const sr = this.shadowRoot;
+    if (!sr) return;
+    sr.querySelectorAll('dialog.rn-dlg').forEach(dlg => {
+      dlg.addEventListener('cancel', (e) => {
+        e.preventDefault();
+        this._closeModal(dlg);
+      });
+      if (typeof dlg.showModal === 'function' && !dlg.open) {
+        try { dlg.showModal(); } catch (e) { /* ignore */ }
+      }
+    });
+    const pop = sr.querySelector('.ctl-pop');
+    if (!pop || !keep || keep.key !== this._ctlKey) return;
+    pop.scrollTop = keep.top;
+    if (keep.focusF) {
+      const inp = pop.querySelector(`[data-ctl-f="${keep.focusF}"]`);
+      if (inp) {
+        try {
+          inp.focus({ preventScroll: true });
+          if (keep.selA != null && typeof inp.setSelectionRange === 'function') inp.setSelectionRange(keep.selA, keep.selB);
+        } catch (e) { /* ignore */ }
+      }
+    }
+  }
+
+  _closeModal(dlg) {
+    if (!dlg) return;
+    if (dlg.classList.contains('ctl-dlg')) {
+      if (!this._ctlKey) return;
+      this._ctlKey = null;
+      this._ctlMsg = '';
+      this._ctlErr = false;
+      this._ctlBusy = false;
+      this._ctlForm = null;
+    } else {
+      if (!this._renameKey) return;
+      this._renameKey = null;
+      this._renameMsg = '';
+    }
+    this._render();
   }
 
   _html() {
@@ -1400,17 +1614,20 @@ class NetworkTrafficCard extends HTMLElement {
       </div>`;
     }).join('');
 
+    const cagg = v.ctrlAgg || {};
     const devCards = v.devStats.map(st => {
       const d = st.dev, on = sel && sel.key === d.key;
       const tr = v.track && v.track[d.key];
       const online = tr && tr.known && tr.online;
+      const agg = cagg[d.key];
       return `<div class="dev ${on ? 'on' : ''}" data-dev="${this._esc(d.key)}">
         <div class="dev-hd">
-          <span class="dev-ic" style="background:${this._hexA(d.color, .16)};color:${d.color}">${icon(d.icon, 16)}</span>
+          <button class="dev-ic ctl-ic ${agg && agg.hasPolicy ? 'has-pol' : ''}" data-ctl="${this._esc(d.key)}" style="background:${this._hexA(d.color, .16)};color:${d.color}" title="设备管控：限速 / 禁止上网 / 流量配额 / 定时断网" aria-label="设备管控">${icon(d.icon, 16)}</button>
           <span class="dev-name">${this._esc(d.name)}</span>
           <button class="ren-btn" data-rename="${this._esc(d.key)}" title="重命名设备" aria-label="重命名设备">${icon('edit', 12)}</button>
           ${tr && tr.known ? `<span class="on-dot ${online ? '' : 'off'}" title="${online ? '在线' : '离线'}"></span>` : ''}
         </div>
+        ${agg && agg.hasPolicy ? `<div class="dev-pol">${policyChips(agg)}</div>` : ''}
         <div class="dev-total">${fmtBytes(st.total)}</div>
         <div class="dev-split">
           <span class="dv dl">↓ <b>${fmtBytes(st.dl)}</b></span>
@@ -1447,13 +1664,15 @@ class NetworkTrafficCard extends HTMLElement {
     const onlineCards = (v.onlineList || []).map(({ dev: d, tr }) => {
       const on = tr.online;
       const isSel = sel && sel.key === d.key;
+      const agg = cagg[d.key];
       return `<div class="on-card ${on ? '' : 'off'} ${isSel ? 'on' : ''}" data-dev="${this._esc(d.key)}">
         <div class="on-top">
           <span class="on-dot ${on ? '' : 'off'}"></span>
-          <span class="on-ic" style="background:${this._hexA(d.color, .16)};color:${d.color}">${icon(d.icon, 14)}</span>
+          <button class="on-ic ctl-ic ${agg && agg.hasPolicy ? 'has-pol' : ''}" data-ctl="${this._esc(d.key)}" style="background:${this._hexA(d.color, .16)};color:${d.color}" title="设备管控：限速 / 禁止上网 / 流量配额 / 定时断网" aria-label="设备管控">${icon(d.icon, 14)}</button>
           <span class="on-name">${this._esc(d.name)}</span>
           <button class="ren-btn" data-rename="${this._esc(d.key)}" title="重命名设备" aria-label="重命名设备">${icon('edit', 12)}</button>
         </div>
+        ${agg && agg.hasPolicy ? `<div class="on-pol">${policyChips(agg, true)}</div>` : ''}
         ${on ? `<div class="on-speed">
           <span class="dv dl">↓ <b data-live="tk${d.idx}_dl">--</b></span>
           <span class="dv ul">↑ <b data-live="tk${d.idx}_ul">--</b></span>
@@ -1578,29 +1797,36 @@ class NetworkTrafficCard extends HTMLElement {
         </div>
       </div>` : '';
 
-    // ---- 设备重命名弹窗 ----
+    // ---- 设备重命名 / 设备管控弹窗 ----
     const renamePop = this._renamePopHtml();
 
-    return `<div class="nt">
-      <header class="hd">
-        <div class="hd-l">
-          <div class="logo">${icon('router', 24)}</div>
+    // ---- v2.0 顶部导航（总览 / 终端设备 / 网络与设置） ----
+    const polDevs = (this._devices || []).filter(d => cagg[d.key] && cagg[d.key].hasPolicy);
+    const navTabs = [
+      ['overview', 'grid', '总览', ''],
+      ['devices', 'list', '终端设备', `<em>${(this._devices || []).length}</em>`],
+      ['network', 'sliders', '网络与设置', polDevs.length ? `<em class="pol-em">${polDevs.length} 台已管控</em>` : ''],
+    ].map(([key, ic, label, extra]) => `<button class="nav-tab ${this._tab === key ? 'on' : ''}" data-tab="${key}">${icon(ic, 15)}<span>${label}</span>${extra}</button>`).join('');
+    const nav = `<nav class="nav" role="tablist">${navTabs}<span class="nav-sp"></span><span class="nav-live"><i></i>实时监控中</span></nav>`;
+
+    const devicePanel = `<section class="panel">
+        <div class="panel-hd">
           <div>
-            <h1>网络流量监控</h1>
-            <p class="sub">${subLine}</p>
+            <h2>设备明细</h2>
+            <p class="panel-sub">共 ${v.devStats.length} 台设备${v.hiddenCount ? `（已隐藏 ${v.hiddenCount} 台零流量）` : ''} · 数值为${this._esc(R.label)}流量 · 单击查看趋势 · 双击查看设备详情 · 点击左上角图标${icon('sliders', 11)}可设置限速 / 禁网 / 配额 / 定时</p>
           </div>
         </div>
-        <div class="hd-r">
-          ${sel ? `<button class="back" data-act="back">← 返回全网</button>` : ''}
-          ${seg('period', QUICK.includes(this._rangeKey) ? this._rangeKey : '', [['today', '今日'], ['week', '本周'], ['month', '本月'], ['year', '今年']])}
-          <button class="more ${nonQuick || this._settingsOpen ? 'on' : ''}" data-act="settings">⚙ ${nonQuick ? this._esc(R.label) : '设置'}</button>
-        </div>
-      </header>
+        <div class="dev-grid">${devCards || '<div class="empty-box">暂无设备数据</div>'}</div>
+      </section>`;
 
-      ${selBar}
-
+    let main;
+    if (this._tab === 'devices') {
+      main = `${onlinePanel}${devicePanel}`;
+    } else if (this._tab === 'network') {
+      main = `${this._netPanelHtml()}${this._policyPanelHtml(polDevs)}${routerPanel}`;
+    } else {
+      main = `${selBar}
       <section class="kpis">${kpiCards}</section>
-
       <section class="row-main">
         <div class="panel">
           <div class="panel-hd">
@@ -1626,9 +1852,7 @@ class NetworkTrafficCard extends HTMLElement {
           <div class="rank-list">${rankRows || '<div class="empty-box">暂无设备数据</div>'}</div>
         </div>
       </section>
-
       ${onlinePanel}
-
       <section class="row-two ${s.showRt !== false ? '' : 'single'}">
         <div class="panel">
           <div class="panel-hd">
@@ -1657,22 +1881,447 @@ class NetworkTrafficCard extends HTMLElement {
           <div class="chart-wrap" data-chart="rt" data-id="rt"></div>
         </div>` : ''}
       </section>
+      ${devicePanel}`;
+    }
 
-      <section class="panel">
-        <div class="panel-hd">
+    return `<div class="nt">
+      <header class="hd">
+        <div class="hd-l">
+          <div class="logo">${icon('router', 24)}</div>
           <div>
-            <h2>设备明细</h2>
-            <p class="panel-sub">共 ${v.devStats.length} 台设备${v.hiddenCount ? `（已隐藏 ${v.hiddenCount} 台零流量）` : ''} · 数值为${this._esc(R.label)}流量 · 单击查看趋势 · 双击查看设备详情 · 点 ✎ 可重命名</p>
+            <h1>网络流量监控</h1>
+            <p class="sub">${subLine}</p>
           </div>
         </div>
-        <div class="dev-grid">${devCards || '<div class="empty-box">暂无设备数据</div>'}</div>
-      </section>
+        <div class="hd-r">
+          ${this._tab === 'overview' && sel ? `<button class="back" data-act="back">← 返回全网</button>` : ''}
+          ${this._tab === 'overview' ? seg('period', QUICK.includes(this._rangeKey) ? this._rangeKey : '', [['today', '今日'], ['week', '本周'], ['month', '本月'], ['year', '今年']]) : ''}
+          <button class="more ${nonQuick || this._settingsOpen ? 'on' : ''}" data-act="settings">⚙ ${nonQuick ? this._esc(R.label) : '设置'}</button>
+        </div>
+      </header>
 
-      ${routerPanel}
+      ${nav}
+
+      ${main}
 
       ${setPop}
       ${renamePop}
+      ${this._ctlPopHtml()}
     </div>`;
+  }
+
+  /* ---------------- v2.0 网络控制面板 ---------------- */
+
+  _netPanelHtml() {
+    const v = this._view || {};
+    const ctrl = v.ctrl || {};
+    const qosOn = !!ctrl.qosOn;
+    const twt = ctrl.twt;
+    const mlo = ctrl.mlo;
+    const busy = !!this._netBusy;
+    const dis = busy ? 'disabled' : '';
+    const msg = (this._netMsg && this._tab === 'network') ? `<div class="ctl-msg ${this._netErr ? 'err' : ''}">${this._esc(this._netMsg)}</div>` : '';
+    const qosMode = QOS_MODE[ctrl.qosMode] || '自动模式';
+    const twtOn = twt === true, twtKnown = twt !== null && twt !== undefined;
+    const mloOn = !!(mlo && mlo.enabled), mloSup = !!(mlo && mlo.supported);
+    const mloConfirm = this._mloConfirm ? `
+        <div class="mlo-warn">${icon('info', 13)}<span>确认<b>关闭 MLO</b>？路由器的 Wi-Fi 模块会重启，所有无线设备将断开并自动重连（约 10–30 秒），有线设备不受影响。</span></div>
+        <div class="mlo-btns">
+          <button class="btn" data-net-act="mlo-cancel">取消</button>
+          <button class="btn-primary danger" data-net-act="mlo-go" ${dis}>确认关闭 MLO</button>
+        </div>` : `
+        <button class="btn ${mloOn ? '' : 'btn-primary'}" data-net-act="mlo" ${busy || !mloSup ? 'disabled' : ''}>${mloOn ? '关闭 MLO（会断网）' : '开启 MLO'}</button>`;
+
+    return `<section class="panel net-panel">
+      <div class="panel-hd">
+        <div>
+          <h2>${icon('sliders', 15)}网络控制</h2>
+          <p class="panel-sub">直接下发到小米 BE6500 路由器 · 与路由器后台 / 米家 App 保持同步（约 30 秒内刷新）</p>
+        </div>
+      </div>
+      ${msg}
+      <div class="net-grid">
+        <div class="net-card">
+          <div class="nc-hd">${icon('speed', 14)}<span>QoS 智能限速</span><span class="nc-tag ${qosOn ? 'ok' : 'off'}">${qosOn ? '已开启' : '已关闭'}</span></div>
+          <div class="nc-val">${qosOn ? this._esc(qosMode) : '未启用'}</div>
+          <p class="nc-sub">限速总开关。关闭后各设备的限速数值仍保留，但不会生效；重新开启后恢复。</p>
+          <button class="btn ${qosOn ? '' : 'btn-primary'}" data-net-act="qos" ${busy || !ctrl.qosKnown ? 'disabled' : ''}>${qosOn ? '关闭 QoS' : '开启 QoS'}</button>
+        </div>
+        <div class="net-card">
+          <div class="nc-hd">${icon('moon', 14)}<span>TWT 目标唤醒</span><span class="nc-tag ${twtOn ? 'ok' : 'off'}">${twtKnown ? (twtOn ? '已开启' : '已关闭') : '未知'}</span></div>
+          <div class="nc-val">${twtOn ? '设备按需唤醒更省电' : '常规省电模式'}</div>
+          <p class="nc-sub">Wi-Fi 6/7 目标唤醒时间：降低 IoT 设备功耗，个别老旧设备不兼容时可关闭。</p>
+          <button class="btn ${twtOn ? '' : 'btn-primary'}" data-net-act="twt" ${busy || !twtKnown ? 'disabled' : ''}>${twtOn ? '关闭 TWT' : '开启 TWT'}</button>
+        </div>
+        <div class="net-card">
+          <div class="nc-hd">${icon('wifi', 14)}<span>MLO 多链路</span><span class="nc-tag ${mloOn ? 'ok' : 'off'}">${mloOn ? '已开启 · Wi-Fi 7' : (mloSup ? '未开启 · Wi-Fi 6' : '未知')}</span></div>
+          <div class="nc-val">${mloOn ? '双频聚合 · Wi-Fi 7 模式' : 'Wi-Fi 6 兼容模式'}</div>
+          <p class="nc-sub">开启后 2.4G / 5G 双频并发聚合进入 Wi-Fi 7（需开启多频合一、关闭 Wi-Fi 5 兼容）。切换会重启 Wi-Fi 模块，无线设备短暂断线。</p>
+          ${mloConfirm}
+        </div>
+      </div>
+      <div class="rt-note">${icon('info', 14)}<span>以上开关通过 Home Assistant 集成调用路由器接口；设备级限速 / 禁止上网 / 流量配额 / 定时断网请在「终端设备」或「总览」里点击设备卡片左上角图标设置。</span></div>
+    </section>`;
+  }
+
+  _policyPanelHtml(polDevs) {
+    const v = this._view || {};
+    const cagg = v.ctrlAgg || {};
+    const list = polDevs || [];
+    const busy = !!this._ctlBusy;
+    const msg = (this._netMsg && this._tab === 'network') ? '' : '';
+    const rows = list.map(d => {
+      const a = cagg[d.key] || {};
+      const dayGb = (Number(a.day_bytes) || 0) / 1e9;
+      const monGb = (Number(a.month_bytes) || 0) / 1e9;
+      const usage = a.hasQuota ? `<div class="pol-usage">今日已用 ${fmtBytes(dayGb)}${a.daily_gb ? ` / ${a.daily_gb} GB` : ''} · 本月已用 ${fmtBytes(monGb)}${a.monthly_gb ? ` / ${a.monthly_gb} GB` : ''}${a.block_reason ? ` · ${REASON_LABEL[a.block_reason] || '已自动断网'}` : ''}</div>` : '';
+      return `<div class="pol-row">
+        <span class="pol-ic" style="background:${this._hexA(d.color, .16)};color:${d.color}">${icon(d.icon, 15)}</span>
+        <div class="pol-main">
+          <div class="pol-name">${this._esc(d.name)}</div>
+          ${policyChips(a)}
+          ${usage}
+        </div>
+        <div class="pol-acts">
+          <button class="btn" data-ctl="${this._esc(d.key)}">${icon('sliders', 12)}管控</button>
+          <button class="btn" data-ctl-clear="${this._esc(d.key)}" ${busy ? 'disabled' : ''}>清除策略</button>
+        </div>
+      </div>`;
+    }).join('');
+    return `<section class="panel pol-panel">
+      <div class="panel-hd">
+        <div>
+          <h2>${icon('shield', 15)}已生效的设备策略</h2>
+          <p class="panel-sub">限速 / 禁止上网 / 流量配额 / 定时断网 · 共 ${list.length} 台设备设有策略${list.length ? ' · 清除策略会恢复不限速、允许上网并取消配额与定时' : ''}</p>
+        </div>
+      </div>
+      ${list.length ? `<div class="pol-list">${rows}</div>` : `<div class="empty-box">还没有设备设置策略。到「终端设备」或「总览」点击设备卡片左上角的图标，即可设置限速、禁止上网、流量配额或定时断网。</div>`}
+    </section>`;
+  }
+
+  /* ---------------- v2.0 设备管控弹窗 ---------------- */
+
+  _ctlDefaults(a) {
+    const s = (a && a.schedule) || {};
+    const days = (s.days && s.days.length) ? s.days.slice() : [0, 1, 2, 3, 4, 5, 6];
+    const trimNum = (x) => {
+      const n = Number(x) || 0;
+      if (n <= 0) return '';
+      return String(Number(n.toFixed(6)));
+    };
+    return {
+      up: trimNum(a && a.qos_up),
+      down: trimNum(a && a.qos_down),
+      daily: trimNum(a && a.daily_gb),
+      monthly: trimNum(a && a.monthly_gb),
+      schedOn: !!s.enabled,
+      days,
+      start: s.start || '22:00',
+      end: s.end || '07:00',
+    };
+  }
+
+  _ctlPopHtml() {
+    if (!this._ctlKey) return '';
+    const d = (this._devices || []).find(x => x.key === this._ctlKey);
+    if (!d) return '';
+    const v = this._view || {};
+    const a = (v.ctrlAgg && v.ctrlAgg[d.key]) || ctlAgg(d, (v.ctrl && v.ctrl.map) || {});
+    const f = this._ctlForm || this._ctlDefaults(a);
+    const tr = (v.track && v.track[d.key]) || {};
+    const online = !!(tr.known && tr.online);
+    const macs = (a.macs && a.macs.length) ? a.macs : (d.members || []).map(m => normMac(m.mac)).filter(Boolean);
+    const qosOn = v.ctrl ? !!v.ctrl.qosOn : true;
+    const busy = !!this._ctlBusy;
+    const dis = busy ? 'disabled' : '';
+    const esc = (x) => this._esc(x);
+
+    const dayGb = (Number(a.day_bytes) || 0) / 1e9;
+    const monGb = (Number(a.month_bytes) || 0) / 1e9;
+    const qBar = (label, usedGb, limitGb) => {
+      if (!(limitGb > 0)) return '';
+      const pct = Math.max(0, Math.min(100, usedGb / limitGb * 100));
+      return `<div class="qrow"><span>${label}</span><b>${fmtBytes(usedGb)} / ${limitGb} GB · ${pct >= 10 ? pct.toFixed(0) : pct.toFixed(1)}%</b></div><div class="qbar ${pct >= 90 ? 'warn' : ''}"><b style="width:${pct.toFixed(1)}%"></b></div>`;
+    };
+
+    const numField = (key, val, unit, ph) =>
+      `<label class="ctl-num"><input type="number" min="0" step="any" inputmode="decimal" data-ctl-f="${key}" value="${esc(val == null ? '' : val)}" placeholder="${ph || '0'}" ${dis}><span>${unit}</span></label>`;
+    const quickChips = (key, vals) =>
+      `<div class="ctl-chips"><span>${key === 'down' ? '下载快捷' : '上传快捷'}</span>${vals.map(v =>
+        `<button class="chip ${Number(f[key] || 0) === v ? 'on' : ''}" data-ctl-set="${key}:${v}">${v === 0 ? '不限' : fmtKbps(v)}</button>`).join('')}</div>`;
+
+    const msg = this._ctlMsg ? `<div class="ctl-msg ${this._ctlErr ? 'err' : ''}">${this._esc(this._ctlMsg)}</div>` : '';
+
+    return `<dialog class="rn-dlg ctl-dlg" data-act="close-ctl" aria-label="设备管控">
+      <div class="rn-pop ctl-pop" role="document">
+        <div class="set-hd"><h3>${icon('sliders', 16)} 设备管控</h3><button class="x" data-act="close-ctl" title="关闭">✕</button></div>
+        <div class="ctl-dev">
+          <span class="ctl-dev-ic" style="background:${this._hexA(d.color, .16)};color:${d.color}">${icon(d.icon, 20)}</span>
+          <div class="ctl-dev-txt">
+            <div class="ctl-dev-name">${esc(d.name)}<span class="on-dot ${online ? '' : 'off'}"></span><span class="ctl-dev-st">${online ? '在线' : '离线'}</span></div>
+            <div class="ctl-dev-mac">${esc(macs.join(' / ') || '--')}${online && tr.ip ? ' · ' + esc(tr.ip) : ''}</div>
+          </div>
+          ${policyChips(a, true)}
+        </div>
+        ${msg}
+
+        <div class="ctl-grid">
+        <div class="ctl-sec">
+          <div class="ctl-sec-h">${icon('speed', 14)}<span>限速</span><em>路由器 QoS 单设备限速 · 单位 KB/s · 0 = 不限</em></div>
+          <div class="ctl-row">
+            <span class="ctl-lbl">下载上限</span>${numField('down', f.down, 'KB/s')}
+            <span class="ctl-lbl">上传上限</span>${numField('up', f.up, 'KB/s')}
+          </div>
+          ${quickChips('down', [0, 512, 1024, 5120, 20480])}
+          ${quickChips('up', [0, 128, 512, 1024, 5120])}
+          ${!qosOn ? `<div class="mlo-warn">${icon('info', 13)}<span>路由器 <b>QoS 总开关当前关闭</b>，保存后限速数值会写入路由器但暂不生效，可到「网络与设置」开启。</span></div>` : ''}
+          <div class="ctl-act">
+            <button class="btn-primary" data-ctl-act="qos" ${dis}>保存限速</button>
+            <span class="ctl-cur">当前生效：↓ ${fmtKbps(a.qos_down)} · ↑ ${fmtKbps(a.qos_up)}</span>
+          </div>
+        </div>
+
+        <div class="ctl-sec">
+          <div class="ctl-sec-h">${icon('shield', 14)}<span>上网权限</span><em>${a.wan_allowed ? '当前允许访问外网' : '当前已禁止访问外网'}</em></div>
+          ${a.auto_blocked ? `<div class="ctl-note warn">该设备正被自动策略断网（${esc(REASON_LABEL[a.block_reason] || a.block_reason || '自动断网')}）。手动允许后，若配额 / 定时条件仍满足，30 秒内会被再次自动断网。</div>` : ''}
+          <div class="ctl-act">
+            <button class="btn ${a.wan_allowed ? 'btn-primary' : ''}" data-ctl-act="allow" ${busy || a.wan_allowed ? 'disabled' : ''}>${icon('globe', 13)}允许上网</button>
+            <button class="btn ${!a.wan_allowed ? 'btn-primary danger' : ''}" data-ctl-act="block" ${busy || !a.wan_allowed ? 'disabled' : ''}>${icon('ban', 13)}禁止上网</button>
+            <span class="ctl-cur">禁止后无法访问互联网，仍可连路由器后台与局域网</span>
+          </div>
+        </div>
+
+        <div class="ctl-sec">
+          <div class="ctl-sec-h">${icon('shield', 14)}<span>流量配额</span><em>按 HA 长期统计用量计算，超出自动断网，次日 / 次月自动恢复</em></div>
+          <div class="ctl-row">
+            <span class="ctl-lbl">每日上限</span>${numField('daily', f.daily, 'GB')}
+            <span class="ctl-lbl">每月上限</span>${numField('monthly', f.monthly, 'GB')}
+          </div>
+          ${qBar('今日已用', dayGb, Number(a.daily_gb) || 0)}
+          ${qBar('本月已用', monGb, Number(a.monthly_gb) || 0)}
+          <div class="ctl-act">
+            <button class="btn-primary" data-ctl-act="quota" ${dis}>保存配额</button>
+            <button class="btn" data-ctl-act="quota-clear" ${dis}>清除配额</button>
+            <span class="ctl-cur">今日已用 ${fmtBytes(dayGb)} · 本月已用 ${fmtBytes(monGb)} · 0 或留空 = 不限制</span>
+          </div>
+        </div>
+
+        <div class="ctl-sec">
+          <div class="ctl-sec-h">${icon('moon', 14)}<span>定时断网</span><em>${a.schedule.enabled ? `已启用 · 周${a.schedule.days.length && a.schedule.days.length < 7 ? a.schedule.days.map(i => DAY_NAMES[i]).join('') : '每天'} ${esc(a.schedule.start)}–${esc(a.schedule.end)}` : '未启用'}</em></div>
+          <div class="ctl-row">
+            <label class="sw-row ctl-sw"><span>启用定时断网</span><span class="sw"><input type="checkbox" data-ctl-f="schedOn" ${f.schedOn ? 'checked' : ''} ${dis}><i></i></span></label>
+          </div>
+          <div class="ctl-days">${DAY_NAMES.map((n, i) =>
+            `<button class="chip day ${(f.days || []).includes(i) ? 'on' : ''}" data-ctl-day="${i}" ${dis}>周${n}</button>`).join('')}</div>
+          <div class="ctl-row">
+            <span class="ctl-lbl">开始</span><input type="time" class="ctl-time" data-ctl-f="start" value="${esc(f.start || '22:00')}" ${dis}>
+            <span class="ctl-lbl">结束</span><input type="time" class="ctl-time" data-ctl-f="end" value="${esc(f.end || '07:00')}" ${dis}>
+          </div>
+          <div class="ctl-act">
+            <button class="btn-primary" data-ctl-act="schedule" ${dis}>保存定时</button>
+            <button class="btn" data-ctl-act="schedule-off" ${dis}>关闭定时</button>
+            <span class="ctl-cur">支持跨午夜（如 22:00–07:00）；不选星期 = 每天</span>
+          </div>
+        </div>
+        </div>
+
+        <div class="set-ft">
+          <span class="ctl-ft-note">${macs.length > 1 ? `该设备有 ${macs.length} 个 MAC，以上操作会同时应用到全部 MAC` : `MAC ${esc(macs[0] || '--')}`}</span>
+          <button class="btn-primary" data-act="close-ctl">${busy ? '处理中…' : '完成'}</button>
+        </div>
+      </div>
+    </dialog>`;
+  }
+
+  _kickRefresh() {
+    const h = this._hass;
+    if (!h || typeof h.callWS !== 'function') return;
+    const run = () => {
+      try {
+        const p = h.callWS({ type: 'homeassistant/update_entity', entity_id: WAN.online });
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      } catch (e) { /* ignore */ }
+    };
+    setTimeout(run, 1200);
+    setTimeout(run, 3600);
+  }
+
+  _errText(e) {
+    if (!e) return '未知错误';
+    if (typeof e === 'string') return e;
+    if (e.message) return String(e.message);
+    if (e.code) return String(e.code);
+    try { return JSON.stringify(e); } catch (x) { return String(e); }
+  }
+
+  async _ctlAct(act) {
+    if (this._ctlBusy) return;
+    const hass = this._hass;
+    const key = this._ctlKey;
+    const d = (this._devices || []).find(x => x.key === key);
+    if (!hass || !d) return;
+    const v = this._view || {};
+    const a = (v.ctrlAgg && v.ctrlAgg[key]) || ctlAgg(d, (v.ctrl && v.ctrl.map) || {});
+    const macs = (a.macs && a.macs.length) ? a.macs : (d.members || []).map(m => normMac(m.mac)).filter(Boolean);
+    if (!macs.length) { this._ctlMsg = '该设备没有 MAC 地址，无法下发策略'; this._ctlErr = true; this._render(); return; }
+    if (typeof hass.callService !== 'function') { this._ctlMsg = '当前环境不支持服务调用'; this._ctlErr = true; this._render(); return; }
+    const f = this._ctlForm || this._ctlDefaults(a);
+    const numv = (x) => { const n = Number(x); return isFinite(n) && n > 0 ? n : 0; };
+    const calls = [];
+    let okMsg = '已保存';
+    if (act === 'qos') {
+      const up = numv(f.up), down = numv(f.down);
+      for (const mac of macs) calls.push(['set_qos_limit', { mac, up_kbps: up, down_kbps: down }]);
+      okMsg = (up || down) ? `限速已保存：下载上限 ${fmtKbps(down)} · 上传上限 ${fmtKbps(up)}` : '已取消限速（恢复不限速）';
+    } else if (act === 'allow' || act === 'block') {
+      const allow = act === 'allow';
+      for (const mac of macs) calls.push(['set_internet_access', { mac, allow }]);
+      okMsg = allow ? '已允许访问外网' : '已禁止访问外网';
+    } else if (act === 'quota') {
+      const daily = numv(f.daily), monthly = numv(f.monthly);
+      calls.push(['set_quota', { macs, daily_gb: daily, monthly_gb: monthly }]);
+      okMsg = (daily || monthly) ? `流量配额已保存：每日 ${daily || '不限'} GB · 每月 ${monthly || '不限'} GB` : '已清除流量配额（恢复不限制）';
+    } else if (act === 'quota-clear') {
+      calls.push(['set_quota', { macs, daily_gb: 0, monthly_gb: 0 }]);
+      if (this._ctlForm) { this._ctlForm.daily = ''; this._ctlForm.monthly = ''; }
+      okMsg = '已清除流量配额（恢复不限制）';
+    } else if (act === 'schedule' || act === 'schedule-off') {
+      const enabled = act === 'schedule' ? !!f.schedOn : false;
+      let days = (f.days || []).map(Number).filter(x => x >= 0 && x <= 6).sort();
+      if (act === 'schedule' && enabled && !days.length) days = [0, 1, 2, 3, 4, 5, 6];
+      const start = /^\d{2}:\d{2}$/.test(String(f.start || '')) ? String(f.start) : '22:00';
+      const end = /^\d{2}:\d{2}$/.test(String(f.end || '')) ? String(f.end) : '07:00';
+      for (const mac of macs) calls.push(['set_schedule', { mac, enabled, days, start, end }]);
+      if (this._ctlForm) this._ctlForm.schedOn = enabled;
+      okMsg = enabled ? `定时断网已启用：${days.length < 7 ? '周' + days.map(i => DAY_NAMES[i]).join('') : '每天'} ${start}–${end}` : '已关闭定时断网';
+    } else {
+      return;
+    }
+    this._ctlBusy = true;
+    this._ctlMsg = '';
+    this._ctlErr = false;
+    this._render();
+    try {
+      for (const [svc, data] of calls) {
+        // eslint-disable-next-line no-await-in-loop
+        await hass.callService(POLICY_SVC, svc, data);
+      }
+      this._ctlBusy = false;
+      this._ctlMsg = okMsg;
+      this._ctlErr = false;
+      this._render();
+      this._kickRefresh();
+    } catch (e) {
+      this._ctlBusy = false;
+      this._ctlErr = true;
+      this._ctlMsg = '操作失败：' + this._errText(e);
+      this._render();
+    }
+  }
+
+  async _clearPolicy(key) {
+    if (this._ctlBusy) return;
+    const hass = this._hass;
+    const d = (this._devices || []).find(x => x.key === key);
+    if (!hass || !d) return;
+    if (typeof hass.callService !== 'function') { this._netMsg = '当前环境不支持服务调用'; this._netErr = true; this._render(); return; }
+    const v = this._view || {};
+    const a = (v.ctrlAgg && v.ctrlAgg[key]) || ctlAgg(d, (v.ctrl && v.ctrl.map) || {});
+    const macs = (a.macs && a.macs.length) ? a.macs : (d.members || []).map(m => normMac(m.mac)).filter(Boolean);
+    if (!macs.length) { this._netMsg = '该设备没有 MAC 地址'; this._netErr = true; this._render(); return; }
+    const calls = [];
+    for (const mac of macs) {
+      calls.push(['set_qos_limit', { mac, up_kbps: 0, down_kbps: 0 }]);
+      calls.push(['set_internet_access', { mac, allow: true }]);
+      calls.push(['set_schedule', { mac, enabled: false, days: [], start: '22:00', end: '07:00' }]);
+    }
+    calls.push(['set_quota', { macs, daily_gb: 0, monthly_gb: 0 }]);
+    this._ctlBusy = true;
+    this._netMsg = '';
+    this._netErr = false;
+    this._render();
+    let failed = 0, lastErr = '';
+    for (const [svc, data] of calls) {
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        await hass.callService(POLICY_SVC, svc, data);
+      } catch (e) { failed++; lastErr = this._errText(e); }
+    }
+    this._ctlBusy = false;
+    this._netErr = failed > 0;
+    this._netMsg = failed > 0
+      ? `已清除「${d.name}」策略，但有 ${failed} 项失败：${lastErr}`
+      : `已清除「${d.name}」的全部策略：恢复不限速、允许上网，并取消配额与定时`;
+    this._render();
+    this._kickRefresh();
+  }
+
+  async _netAct(act) {
+    if (this._netBusy) return;
+    const hass = this._hass;
+    const v = this._view || {};
+    const ctrl = v.ctrl || {};
+    if (!hass || typeof hass.callService !== 'function') { this._netMsg = '当前环境不支持服务调用'; this._netErr = true; this._render(); return; }
+    if (act === 'mlo') {
+      if (ctrl.mlo && ctrl.mlo.enabled) { this._mloConfirm = true; this._render(); return; }
+      if (!ctrl.mlo || !ctrl.mlo.supported) { this._netMsg = '路由器未识别到 MLO 能力'; this._netErr = true; this._render(); return; }
+    }
+    if (act === 'mlo-cancel') { this._mloConfirm = false; this._render(); return; }
+    const calls = [];
+    let okMsg = '';
+    if (act === 'qos') {
+      const enabled = !ctrl.qosOn;
+      calls.push(['set_qos_switch', { enabled }]);
+      okMsg = enabled ? 'QoS 智能限速已开启' : 'QoS 智能限速已关闭（各设备限速数值保留但不生效）';
+    } else if (act === 'twt') {
+      const enabled = !(ctrl.twt === true);
+      calls.push(['set_wifi_feature', { feature: 'twt', enabled }]);
+      okMsg = enabled ? 'TWT 目标唤醒已开启' : 'TWT 目标唤醒已关闭';
+    } else if (act === 'mlo' || act === 'mlo-go') {
+      const enabled = act === 'mlo';
+      calls.push(['set_wifi_feature', { feature: 'mlo', enabled }]);
+      this._mloConfirm = false;
+      okMsg = enabled ? '已请求开启 MLO，Wi-Fi 模块重启后进入 Wi-Fi 7' : '已请求关闭 MLO，Wi-Fi 模块正在重启，无线设备会短暂断线';
+    } else {
+      return;
+    }
+    this._netBusy = true;
+    this._netMsg = '';
+    this._netErr = false;
+    this._render();
+    try {
+      for (const [svc, data] of calls) {
+        // eslint-disable-next-line no-await-in-loop
+        await hass.callService(POLICY_SVC, svc, data);
+      }
+      this._netBusy = false;
+      this._netMsg = okMsg;
+      this._netErr = false;
+      this._render();
+      this._kickRefresh();
+    } catch (e) {
+      this._netBusy = false;
+      this._netErr = true;
+      this._netMsg = '操作失败：' + this._errText(e);
+      this._render();
+    }
+  }
+
+  _openCtl(key) {
+    const d = (this._devices || []).find(x => x.key === key);
+    if (!d) return;
+    const v = this._view || {};
+    const a = (v.ctrlAgg && v.ctrlAgg[key]) || ctlAgg(d, (v.ctrl && v.ctrl.map) || {});
+    this._settingsOpen = false;
+    this._setMsg = '';
+    this._renameKey = null;
+    this._renameMsg = '';
+    this._ctlKey = key;
+    this._ctlForm = this._ctlDefaults(a);
+    this._ctlMsg = '';
+    this._ctlErr = false;
+    this._ctlBusy = false;
+    this._render();
   }
 
   _renamePopHtml() {
@@ -1680,8 +2329,8 @@ class NetworkTrafficCard extends HTMLElement {
     if (!renDev) return '';
     const renMacs = (renDev.members || []).map(m => m.mac).filter(Boolean).join(' / ');
     return `
-      <div class="rn-mask" data-act="close-rename">
-        <div class="rn-pop" role="dialog" aria-modal="true" aria-label="重命名设备">
+      <dialog class="rn-dlg" data-act="close-rename" aria-label="重命名设备">
+        <div class="rn-pop" role="document">
           <div class="set-hd"><h3>重命名设备</h3><button class="x" data-act="close-rename" title="关闭">✕</button></div>
           <div class="rn-info">
             <div><span>路由器识别名</span><b>${this._esc(renDev.baseName || FRIENDLY[renDev.key] || renDev.key)}</b></div>
@@ -1699,7 +2348,7 @@ class NetworkTrafficCard extends HTMLElement {
             </div>
           </div>
         </div>
-      </div>`;
+      </dialog>`;
   }
 
   _detailHtml() {
@@ -1707,6 +2356,7 @@ class NetworkTrafficCard extends HTMLElement {
     if (!D) return '';
     const d = D.dev, tr = D.track || {}, s = D.sums, rng = D.rng;
     const online = !!(tr.known && tr.online);
+    const agg = D.agg || (this._view && this._view.ctrlAgg && this._view.ctrlAgg[d.key]) || null;
     const dc = this._detailChart === 'bar' ? 'bar' : 'area';
     const macs = (d.members || []).map(m => m.mac).filter(Boolean).join(' / ') || d.mac || '--';
     const kpis = [
@@ -1746,7 +2396,9 @@ class NetworkTrafficCard extends HTMLElement {
               ${online && tr.ip ? `<span>IP ${this._esc(tr.ip)}</span>` : ''}
               ${online && tr.ssid ? `<span>SSID ${this._esc(tr.ssid)}</span>` : ''}
               ${online && tr.onlineSec ? `<span>在线 ${this._esc(fmtDurShort(tr.onlineSec))}</span>` : ''}
+              <button class="btn dt-ctl-btn" data-ctl="${this._esc(d.key)}">${icon('sliders', 13)}设备管控${agg && agg.hasPolicy ? ' · 已设策略' : ''}</button>
             </p>
+            ${agg && agg.hasPolicy ? `<div class="dt-pol">${policyChips(agg)}</div>` : ''}
           </div>
         </div>
         <div class="dt-live">
@@ -1787,6 +2439,7 @@ class NetworkTrafficCard extends HTMLElement {
         </div>
       </section>
       ${this._renamePopHtml()}
+      ${this._ctlPopHtml()}
     </div>`;
   }
 
@@ -1959,12 +2612,12 @@ class NetworkTrafficCard extends HTMLElement {
       const canDetail = el.classList.contains('dev') || el.classList.contains('on-card');
       if (!canDetail) { el.onclick = () => this._selectDevice(el.dataset.dev); return; }
       el.onclick = (e) => {
-        if (e.target && e.target.closest && e.target.closest('[data-rename]')) return;
+        if (e.target && e.target.closest && e.target.closest('[data-rename],[data-ctl]')) return;
         if (el._ntTimer) clearTimeout(el._ntTimer);
         el._ntTimer = setTimeout(() => { el._ntTimer = null; this._selectDevice(el.dataset.dev); }, 220);
       };
       el.ondblclick = (e) => {
-        if (e.target && e.target.closest && e.target.closest('[data-rename]')) return;
+        if (e.target && e.target.closest && e.target.closest('[data-rename],[data-ctl]')) return;
         if (el._ntTimer) { clearTimeout(el._ntTimer); el._ntTimer = null; }
         e.preventDefault();
         this._openDetail(el.dataset.dev);
@@ -1992,7 +2645,7 @@ class NetworkTrafficCard extends HTMLElement {
     });
     sr.querySelectorAll('[data-act="close-rename"]').forEach(b => {
       b.onclick = (e) => {
-        if (b.classList.contains('rn-mask') && e.target !== b) return;
+        if (b.tagName === 'DIALOG' && e.target !== b) return;
         this._renameKey = null; this._renameMsg = '';
         this._render();
       };
@@ -2069,6 +2722,80 @@ class NetworkTrafficCard extends HTMLElement {
       this._savePrefs();
       this._render();
     };
+
+    /* ---------------- v2.0 导航 / 管控弹窗 / 网络设置 ---------------- */
+    sr.querySelectorAll('[data-tab]').forEach(b => {
+      b.onclick = () => {
+        const t = b.dataset.tab;
+        if (!['overview', 'devices', 'network'].includes(t) || t === this._tab) return;
+        this._tab = t;
+        this._settingsOpen = false;
+        this._setMsg = '';
+        this._mloConfirm = false;
+        this._netMsg = '';
+        this._netErr = false;
+        this._savePrefs();
+        this._render();
+        this._scrollCardTop(10);
+      };
+    });
+    sr.querySelectorAll('[data-ctl]').forEach(b => {
+      b.onclick = (e) => { e.stopPropagation(); e.preventDefault(); this._openCtl(b.dataset.ctl); };
+    });
+    sr.querySelectorAll('[data-act="close-ctl"]').forEach(b => {
+      b.onclick = (e) => {
+        if (b.tagName === 'DIALOG' && e.target !== b) return;
+        this._ctlKey = null;
+        this._ctlMsg = '';
+        this._ctlErr = false;
+        this._ctlBusy = false;
+        this._ctlForm = null;
+        this._render();
+      };
+    });
+    sr.querySelectorAll('[data-ctl-f]').forEach(inp => {
+      const sync = () => {
+        if (!this._ctlForm) return;
+        const k = inp.dataset.ctlF;
+        this._ctlForm[k] = inp.type === 'checkbox' ? inp.checked : inp.value;
+        if (this._ctlMsg) { this._ctlMsg = ''; this._ctlErr = false; }
+      };
+      inp.oninput = sync;
+      inp.onchange = sync;
+    });
+    sr.querySelectorAll('[data-ctl-set]').forEach(b => {
+      b.onclick = () => {
+        const parts = String(b.dataset.ctlSet || '').split(':');
+        if (!this._ctlForm || parts.length < 2) return;
+        const v = Number(parts[1]) || 0;
+        this._ctlForm[parts[0]] = v > 0 ? String(v) : '';
+        this._ctlMsg = '';
+        this._ctlErr = false;
+        this._render();
+      };
+    });
+    sr.querySelectorAll('[data-ctl-day]').forEach(b => {
+      b.onclick = () => {
+        if (!this._ctlForm) return;
+        const i = Number(b.dataset.ctlDay);
+        if (isNaN(i) || i < 0 || i > 6) return;
+        const set = new Set((this._ctlForm.days || []).map(Number));
+        if (set.has(i)) set.delete(i); else set.add(i);
+        this._ctlForm.days = [...set].sort((x, y) => x - y);
+        this._ctlMsg = '';
+        this._ctlErr = false;
+        this._render();
+      };
+    });
+    sr.querySelectorAll('[data-ctl-act]').forEach(b => {
+      b.onclick = () => this._ctlAct(b.dataset.ctlAct);
+    });
+    sr.querySelectorAll('[data-net-act]').forEach(b => {
+      b.onclick = () => this._netAct(b.dataset.netAct);
+    });
+    sr.querySelectorAll('[data-ctl-clear]').forEach(b => {
+      b.onclick = () => this._clearPolicy(b.dataset.ctlClear);
+    });
   }
 
   _openRename(key) {
@@ -2076,6 +2803,11 @@ class NetworkTrafficCard extends HTMLElement {
     if (!d) return;
     this._settingsOpen = false;
     this._setMsg = '';
+    this._ctlKey = null;
+    this._ctlMsg = '';
+    this._ctlErr = false;
+    this._ctlBusy = false;
+    this._ctlForm = null;
     this._renameKey = key;
     this._renameVal = this._aliases[key] || '';
     this._renameMsg = '';
@@ -2111,13 +2843,15 @@ class NetworkTrafficCard extends HTMLElement {
     this._renameKey = null;
     this._renameVal = '';
     this._renameMsg = '';
+    this._ctlKey = null;
+    this._ctlMsg = '';
+    this._ctlErr = false;
+    this._ctlBusy = false;
+    this._ctlForm = null;
     this._detailKey = key;
     this._detailRange = 'today';
     this._render();
-    try {
-      const top = this.getBoundingClientRect().top + (window.pageYOffset || 0) - 16;
-      window.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
-    } catch (e) { /* ignore */ }
+    this._scrollCardTop(12);
   }
 
   _closeDetail() {
@@ -2125,8 +2859,35 @@ class NetworkTrafficCard extends HTMLElement {
     this._detail = null;
     this._detailRange = 'today';
     this._render();
+    this._scrollCardTop(12);
+  }
+
+  /* 定位到卡片顶部时避开 HA 固定顶栏（否则卡片标题会被顶栏盖住） */
+  _haTopOffset() {
+    let off = 0;
+    const scan = (root, d) => {
+      if (!root || d > 20) return;
+      let els;
+      try { els = root.querySelectorAll('header, .header, ha-top-app-bar, ha-app-layout, app-header'); } catch (e) { return; }
+      els.forEach(el => {
+        let cs;
+        try { cs = getComputedStyle(el); } catch (e) { return; }
+        if (cs.position !== 'fixed' && cs.position !== 'sticky') return;
+        const r = el.getBoundingClientRect();
+        if (r.height > 16 && r.height < 140 && r.width >= window.innerWidth * 0.5 && r.top <= 2) off = Math.max(off, r.bottom);
+      });
+      let all;
+      try { all = root.querySelectorAll('*'); } catch (e) { return; }
+      all.forEach(el => { if (el.shadowRoot) scan(el.shadowRoot, d + 1); });
+    };
+    try { scan(document, 0); } catch (e) { /* ignore */ }
+    return off;
+  }
+
+  _scrollCardTop(pad) {
     try {
-      const top = this.getBoundingClientRect().top + (window.pageYOffset || 0) - 16;
+      const p = (pad == null ? 12 : pad);
+      const top = this.getBoundingClientRect().top + (window.pageYOffset || 0) - this._haTopOffset() - p;
       window.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
     } catch (e) { /* ignore */ }
   }
@@ -2136,12 +2897,7 @@ class NetworkTrafficCard extends HTMLElement {
     this._selected = same ? null : key;
     this._savePrefs();
     this._render();
-    if (!same) {
-      try {
-        const top = this.getBoundingClientRect().top + (window.pageYOffset || 0) - 64;
-        window.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
-      } catch (e) { /* ignore */ }
-    }
+    if (!same) this._scrollCardTop(12);
   }
 
   _exportCsv() {
@@ -2593,13 +3349,20 @@ class NetworkTrafficCard extends HTMLElement {
     .set-note { margin-top: 8px; font-size: 11.5px; line-height: 1.65; color: var(--dim2); }
     .set-ft { display: flex; justify-content: space-between; gap: 8px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,.06); }
 
-    /* rename device dialog (v1.6) */
-    .rn-mask {
-      position: fixed; inset: 0; z-index: 9999; background: rgba(4,8,14,.68);
-      display: grid; place-items: center; padding: 16px;
+    /* modal dialog (v2.1): native <dialog> → top layer，全屏遮罩 + 背景 inert 不可操作 */
+    .rn-dlg {
+      position: fixed; inset: 0; margin: 0; padding: 16px; border: 0;
+      width: 100vw; height: 100vh; max-width: none; max-height: none;
+      background: transparent; color: var(--txt); outline: none;
+      overflow: auto; overscroll-behavior: contain;
     }
+    .rn-dlg[open] { display: flex; }
+    .rn-dlg::backdrop { background: rgba(4,8,14,.74); }
     .rn-pop {
-      width: 440px; max-width: 100%; max-height: calc(100vh - 32px); overflow: auto;
+      width: 440px; margin: auto; max-width: 100%;
+      max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px);
+      overflow: auto; overscroll-behavior: contain; color: var(--txt);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif;
       background: #0e1622; border: 1px solid rgba(126,172,255,.3); border-radius: 16px;
       box-shadow: 0 26px 80px rgba(0,0,0,.65); padding: 16px 18px 14px;
     }
@@ -2679,14 +3442,212 @@ class NetworkTrafficCard extends HTMLElement {
     .selbar .dt-open { margin-left: auto; }
     .selbar .dt-open + .back { margin-left: 0; }
 
+    /* ============ v2.0 视觉升级 + 设备管控 ============ */
+    .nt::before {
+      content: ''; position: absolute; left: 0; right: 0; top: 0; height: 2px; z-index: 3; pointer-events: none;
+      background: linear-gradient(90deg, #3a7bd5, #00d2ff 45%, rgba(66,201,186,.6) 70%, transparent);
+      opacity: .85;
+    }
+    .panel { position: relative; transition: border-color .2s, background .2s; }
+    .panel:hover { border-color: rgba(126,172,255,.14); }
+    .panel-sub svg { vertical-align: -1px; }
+    .logo { background: linear-gradient(135deg, #3a7bd5, #00d2ff 70%, #42c9ba); border-color: transparent; color: #fff; box-shadow: 0 8px 26px rgba(58,123,213,.42); }
+
+    /* top nav */
+    .nav {
+      display: flex; align-items: center; gap: 6px; margin: 0 0 16px; padding: 6px;
+      border-radius: 14px; background: rgba(255,255,255,.035); border: 1px solid var(--line);
+      overflow-x: auto; scrollbar-width: none;
+    }
+    .nav::-webkit-scrollbar { display: none; }
+    .nav-tab {
+      appearance: none; border: 1px solid transparent; background: transparent; color: var(--dim);
+      font: inherit; font-size: 13px; font-weight: 600; padding: 8px 14px; border-radius: 10px; cursor: pointer;
+      display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; flex: none;
+      transition: color .18s, background .18s, box-shadow .18s;
+    }
+    .nav-tab svg { flex: none; }
+    .nav-tab:hover { color: var(--txt); background: rgba(255,255,255,.045); }
+    .nav-tab.on {
+      color: #fff;
+      background: linear-gradient(135deg, rgba(58,123,213,.95), rgba(0,210,255,.55));
+      box-shadow: 0 4px 18px rgba(58,123,213,.38);
+    }
+    .nav-tab em {
+      font-style: normal; font-size: 10.5px; font-weight: 700; padding: 1px 7px; border-radius: 999px;
+      background: rgba(255,255,255,.1); color: #cbd5e1; margin-left: 1px;
+    }
+    .nav-tab.on em { background: rgba(255,255,255,.24); color: #fff; }
+    .nav-tab em.pol-em { background: rgba(237,182,108,.18); color: #f3c98b; }
+    .nav-tab.on em.pol-em { background: rgba(255,255,255,.24); color: #fff; }
+    .nav-sp { flex: 1; min-width: 8px; }
+    .nav-live {
+      display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: var(--dim2);
+      white-space: nowrap; padding-right: 8px; flex: none;
+    }
+    .nav-live i {
+      width: 6px; height: 6px; border-radius: 50%; background: #34d399; box-shadow: 0 0 8px rgba(52,211,153,.9);
+      animation: ntcPulse 2.2s ease-in-out infinite;
+    }
+    @keyframes ntcPulse { 0%,100% { opacity: 1; } 50% { opacity: .35; } }
+
+    /* policy chips */
+    .pol-chips { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+    .pol-chip {
+      display: inline-flex; align-items: center; gap: 3px; font-size: 10px; font-weight: 700;
+      padding: 1px 6px; border-radius: 6px; line-height: 1.6; white-space: nowrap;
+    }
+    .pol-chip svg { flex: none; }
+    .pol-chip.bad { color: #fca5a5; background: rgba(248,113,113,.14); border: 1px solid rgba(248,113,113,.32); }
+    .pol-chip.lim { color: #a9c6ff; background: rgba(79,140,255,.14); border: 1px solid rgba(79,140,255,.32); }
+    .pol-chip.quota { color: #f3c98b; background: rgba(237,182,108,.13); border: 1px solid rgba(237,182,108,.3); }
+    .pol-chip.sched { color: #c4b5fd; background: rgba(147,130,255,.15); border: 1px solid rgba(147,130,255,.32); }
+    .dev-pol, .on-pol { margin-top: 8px; }
+    .on-pol { margin-top: 6px; }
+    .dt-pol { margin-top: 8px; }
+
+    /* device card icon = 管控入口 */
+    .ctl-ic {
+      appearance: none; border: 0; padding: 0; cursor: pointer; position: relative;
+      transition: transform .16s, box-shadow .16s, background .16s;
+    }
+    .ctl-ic:hover { transform: translateY(-1px); box-shadow: 0 0 0 2px rgba(126,172,255,.45); }
+    .ctl-ic.has-pol::after {
+      content: ''; position: absolute; right: -2px; top: -2px; width: 8px; height: 8px; border-radius: 50%;
+      background: #edb66c; border: 1.5px solid #0b1018; box-shadow: 0 0 7px rgba(237,182,108,.8);
+    }
+
+    /* network control panel */
+    .net-panel { margin-bottom: 14px; }
+    .net-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 8px; }
+    .net-card {
+      border-radius: 14px; padding: 13px 14px; min-width: 0; display: flex; flex-direction: column;
+      background: linear-gradient(165deg, rgba(255,255,255,.05), rgba(255,255,255,.012));
+      border: 1px solid var(--line);
+    }
+    .nc-hd { display: flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 700; color: var(--txt); }
+    .nc-hd svg { color: #7fb2ff; flex: none; }
+    .nc-tag { margin-left: auto; font-size: 10.5px; font-weight: 700; padding: 1px 8px; border-radius: 999px; white-space: nowrap; }
+    .nc-tag.ok { color: #86efac; background: rgba(52,211,153,.12); border: 1px solid rgba(52,211,153,.28); }
+    .nc-tag.off { color: var(--dim); background: rgba(255,255,255,.06); border: 1px solid var(--line); }
+    .nc-val { margin-top: 9px; font-size: 17px; font-weight: 800; letter-spacing: .2px; }
+    .nc-sub { margin-top: 5px; margin-bottom: 10px; font-size: 11.5px; line-height: 1.6; color: var(--dim2); flex: 1; }
+    .net-card .btn, .net-card .btn-primary { align-self: flex-start; }
+    .mlo-warn {
+      display: flex; align-items: flex-start; gap: 6px; font-size: 11.5px; line-height: 1.6;
+      padding: 8px 10px; border-radius: 9px; margin-bottom: 8px;
+      background: rgba(237,182,108,.1); border: 1px solid rgba(237,182,108,.3); color: #f0d3a4;
+    }
+    .mlo-warn b { color: #ffe2b5; }
+    .mlo-warn svg { flex: none; margin-top: 2px; }
+    .mlo-btns { display: flex; gap: 6px; flex-wrap: wrap; }
+
+    /* policies list */
+    .pol-panel { margin-bottom: 14px; }
+    .pol-list { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+    .pol-row {
+      display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 12px;
+      background: rgba(255,255,255,.035); border: 1px solid var(--line); flex-wrap: wrap;
+    }
+    .pol-ic { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; flex: none; }
+    .pol-main { flex: 1; min-width: 180px; }
+    .pol-name { font-size: 13px; font-weight: 600; margin-bottom: 5px; }
+    .pol-usage { margin-top: 6px; font-size: 11px; color: var(--dim2); font-variant-numeric: tabular-nums; }
+    .pol-acts { display: flex; gap: 6px; flex: none; flex-wrap: wrap; }
+
+    /* control dialog */
+    .ctl-pop { width: 880px; padding: 18px 22px 14px; }
+    .ctl-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 24px; align-items: start; }
+    .ctl-chips { gap: 4px; }
+    .ctl-chips > span { min-width: 44px; }
+    .ctl-chips .chip { padding: 4px 9px; font-size: 11.5px; }
+    .ctl-dev {
+      display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 12px; flex-wrap: wrap;
+      background: rgba(255,255,255,.035); border: 1px solid rgba(255,255,255,.07);
+    }
+    .ctl-dev-ic { width: 38px; height: 38px; border-radius: 10px; display: grid; place-items: center; flex: none; }
+    .ctl-dev-txt { min-width: 0; flex: 1; }
+    .ctl-dev-name { display: flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 700; }
+    .ctl-dev-name .on-dot { width: 7px; height: 7px; }
+    .ctl-dev-st { font-size: 11px; font-weight: 600; color: var(--dim); }
+    .ctl-dev-mac {
+      margin-top: 3px; font-size: 11px; color: var(--dim2); word-break: break-all;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    .ctl-msg {
+      margin-top: 10px; padding: 8px 11px; border-radius: 10px; font-size: 12px; line-height: 1.55;
+      display: flex; align-items: center; gap: 6px; word-break: break-word;
+      background: rgba(66,201,186,.1); border: 1px solid rgba(66,201,186,.3); color: #a9e6de;
+    }
+    .ctl-msg.err { background: rgba(248,113,113,.1); border-color: rgba(248,113,113,.35); color: #fca5a5; }
+    .ctl-sec { padding: 12px 0 2px; border-top: 1px solid rgba(255,255,255,.06); margin-top: 10px; }
+    .ctl-sec-h { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 700; color: #dbe7ff; margin-bottom: 8px; flex-wrap: wrap; }
+    .ctl-sec-h svg { color: #7fb2ff; flex: none; }
+    .ctl-sec-h em { font-style: normal; font-weight: 500; font-size: 11px; color: var(--dim2); margin-left: 2px; }
+    .ctl-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+    .ctl-lbl { font-size: 12px; color: var(--dim); flex: none; }
+    .ctl-num {
+      display: inline-flex; align-items: center; background: rgba(255,255,255,.05);
+      border: 1px solid rgba(126,172,255,.28); border-radius: 9px; padding-right: 8px;
+    }
+    .ctl-num:focus-within { border-color: rgba(126,172,255,.75); box-shadow: 0 0 0 3px rgba(79,140,255,.15); }
+    .ctl-num input {
+      width: 92px; background: transparent; border: 0; outline: none; color: var(--txt);
+      font: inherit; font-size: 13px; padding: 7px 0 7px 9px; font-variant-numeric: tabular-nums;
+    }
+    .ctl-num input::placeholder { color: var(--dim2); }
+    .ctl-num span { font-size: 11px; color: var(--dim2); flex: none; }
+    .ctl-time {
+      background: rgba(255,255,255,.05); border: 1px solid rgba(126,172,255,.28); color: var(--txt);
+      border-radius: 9px; padding: 6px 8px; font: inherit; font-size: 12.5px; color-scheme: dark; outline: none;
+    }
+    .ctl-time:focus { border-color: rgba(126,172,255,.75); }
+    .ctl-chips { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-bottom: 7px; }
+    .ctl-chips > span { font-size: 11px; color: var(--dim2); flex: none; min-width: 44px; }
+    .ctl-act { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 4px 0; }
+    .ctl-act .btn, .ctl-act .btn-primary { display: inline-flex; align-items: center; gap: 4px; }
+    .ctl-cur { font-size: 11.5px; color: var(--dim2); line-height: 1.5; }
+    .ctl-note { font-size: 11.5px; line-height: 1.6; padding: 7px 10px; border-radius: 9px; margin-bottom: 8px; background: rgba(255,255,255,.035); border: 1px solid rgba(255,255,255,.07); color: var(--dim); }
+    .ctl-note.warn { background: rgba(237,182,108,.09); border-color: rgba(237,182,108,.28); color: #f0d3a4; }
+    .ctl-days { display: flex; gap: 5px; flex-wrap: wrap; margin-bottom: 8px; }
+    .chip.day { min-width: 38px; padding: 5px 6px; text-align: center; }
+    .ctl-sw { padding: 0; margin-bottom: 4px; flex: 1; }
+    .qrow { display: flex; justify-content: space-between; gap: 8px; font-size: 11.5px; color: var(--dim); margin-top: 2px; }
+    .qrow b { color: var(--txt); font-weight: 600; font-variant-numeric: tabular-nums; }
+    .qbar { height: 6px; border-radius: 3px; background: rgba(255,255,255,.07); overflow: hidden; margin: 4px 0 8px; }
+    .qbar b { display: block; height: 100%; border-radius: 3px; background: linear-gradient(90deg, #3a7bd5, #00d2ff); }
+    .qbar.warn b { background: linear-gradient(90deg, #edb66c, #f87171); }
+    .ctl-ft-note { font-size: 11px; color: var(--dim2); align-self: center; line-height: 1.5; }
+    .btn:disabled, .btn-primary:disabled { opacity: .48; cursor: not-allowed; filter: none; }
+    .btn-primary.danger { background: linear-gradient(135deg, #b93a3a, #ef5350); }
+    .btn { display: inline-flex; align-items: center; gap: 4px; }
+    .btn-primary { display: inline-flex; align-items: center; gap: 4px; }
+    .dt-ctl-btn { display: inline-flex; align-items: center; gap: 4px; }
+    .dt-ctl-btn svg { flex: none; }
+
     @media (max-width: 1150px) {
       .row-main { grid-template-columns: minmax(0, 1fr); }
       .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .rt-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .dt-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .net-grid { grid-template-columns: minmax(0, 1fr); }
+    }
+    @media (max-width: 900px) {
+      .ctl-grid { grid-template-columns: minmax(0, 1fr); }
     }
     @media (max-width: 760px) {
       .nt { padding: 16px 14px 14px; border-radius: 16px; }
+      .nav { margin-bottom: 12px; padding: 5px; }
+      .nav-tab { padding: 7px 10px; font-size: 12.5px; }
+      .nav-live { display: none; }
+      .rn-dlg { padding: 10px; }
+      .rn-pop { max-height: calc(100vh - 20px); max-height: calc(100dvh - 20px); }
+      .ctl-pop { width: 100%; padding: 14px 14px 12px; }
+      .ctl-row .ctl-num { flex: 1 1 118px; }
+      .ctl-row .ctl-num input { width: 100%; min-width: 0; }
+      .ctl-ft-note { width: 100%; }
+      .set-ft { flex-wrap: wrap; }
+      .pol-acts { width: 100%; justify-content: flex-end; }
       .row-two { grid-template-columns: minmax(0, 1fr); }
       .rt-grid { grid-template-columns: minmax(0, 1fr); }
       .on-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
@@ -2707,6 +3668,16 @@ class NetworkTrafficCard extends HTMLElement {
       .dt-lv { flex: 1 1 0; min-width: 0; }
       .dt-tools { width: 100%; justify-content: space-between; }
       .selbar .dt-open { margin-left: 0; }
+    }
+    @media (max-width: 560px) {
+      .kpi-spark { display: none; }
+      .kpi-sub { margin-top: 8px; padding-right: 0; }
+      .kpi-val { font-size: 24px; }
+      .kpi-val > .kpi-num { font-size: 24px; }
+      .kpi-top { font-size: 13px; gap: 7px; }
+      .kpi-ic { width: 26px; height: 26px; }
+      .hd-l { gap: 10px; }
+      .logo { width: 40px; height: 40px; border-radius: 12px; }
     }
     `;
   }

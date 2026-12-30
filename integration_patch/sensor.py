@@ -437,6 +437,30 @@ class MiWiFiRouterSensor(CoordinatorEntity[MiWiFiCoordinator], SensorEntity):
                     "enabled": bool(mlo.get("enabled")),
                     "supported": bool(mlo.get("supported")),
                 }
+            # Local patch v2: QoS state / TWT / per-device control policies
+            qos = extra.get("qos") or {}
+            if qos:
+                attrs["qos"] = {
+                    "on": bool(qos.get("on")),
+                    "mode": int(qos.get("mode", 3) or 0),
+                    "limits": {
+                        mac: {
+                            "up": round(float(d.get("up", 0) or 0), 2),
+                            "down": round(float(d.get("down", 0) or 0), 2),
+                        }
+                        for mac, d in (qos.get("devices") or {}).items()
+                        if isinstance(d, dict)
+                    },
+                }
+            twt = extra.get("twt") or {}
+            if twt:
+                attrs["twt"] = {"enabled": bool(twt.get("enabled"))}
+            mgr = getattr(self.coordinator, "control", None)
+            if mgr is not None:
+                try:
+                    attrs["control"] = mgr.summary()
+                except Exception:  # noqa: BLE001 - extra attrs must never break state updates
+                    pass
             clients = extra.get("wifi_clients") or {}
             count_by_band: dict[str, int] = {}
             for c in clients.values():

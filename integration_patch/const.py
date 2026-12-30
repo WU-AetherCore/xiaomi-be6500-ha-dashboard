@@ -95,6 +95,15 @@ API_WIFI_CLIENTS = "/api/xqnetwork/wifi_connect_devices"  # Connected Wi-Fi clie
 API_WAN_INFO = "/api/xqnetwork/wan_info"                  # WAN connection details (IP/gateway/DNS/type)
 API_HOSTAP_MLO = "/api/xqnetwork/get_hostap_mlo"          # MLO (Wi-Fi 7 multi-link) switch state
 
+# Local patch v2: control endpoints (QoS per-device speed limit / internet access control / Wi-Fi features)
+API_QOS_INFO = "/api/misystem/qos_info"                   # QoS state + per-device up/down limits
+API_QOS_LIMITS = "/api/misystem/qos_limits"               # POST data=JSON[{mac,maxup,maxdown}] (KB/s, 0=unlimited)
+API_QOS_SWITCH = "/api/misystem/qos_switch"               # GET ?on=0|1
+API_MAC_FILTER = "/api/xqsystem/set_mac_filter"           # GET ?mac=..&wan=0|1 (1 allow internet, 0 block)
+API_TWT_GET = "/api/xqnetwork/get_twt"                    # TWT state
+API_TWT_SET = "/api/xqnetwork/set_twt"                    # POST on=0|1
+API_HOSTAP_MLO_SET = "/api/xqnetwork/set_hostap_mlo"      # POST mlo_enable=0|1
+
 # Login algorithm constants
 PUBLIC_KEY = "a2ffa5c9be07488bbb04a3a47d3c5f6a"
 

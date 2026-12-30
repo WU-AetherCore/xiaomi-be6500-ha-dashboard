@@ -57,7 +57,9 @@ class MiWiFiRouterData:
         # Extra read-only data (local patch): Wi-Fi clients / WAN / band details / MLO state
         # wifi_clients stays None until the first successful poll so entity attrs
         # can tell "not fetched yet" apart from "online but wired".
-        self.extra: dict[str, Any] = {"wifi_clients": None, "wan": {}, "wifi": [], "mlo": {}}
+        self.extra: dict[str, Any] = {
+            "wifi_clients": None, "wan": {}, "wifi": [], "mlo": {}, "qos": {}, "twt": {},
+        }
         # Previous online count for change detection
         self._prev_online_count: int = -1
 
@@ -209,6 +211,9 @@ class MiWiFiCoordinator(DataUpdateCoordinator):
         self._last_wan_poll: float = 0
         self._last_wifi_poll: float = 0
         self._last_wifi_detail_poll: float = 0
+        # Local patch v2: QoS / TWT poll timing + control manager (set by __init__)
+        self._last_ctrl_poll: float = 0
+        self.control: Any = None
         # Re-authorization flag — starts True so first update will login
         self._is_reauthorization: bool = True
         # First update flag — enables retry with backoff
@@ -320,6 +325,21 @@ class MiWiFiCoordinator(DataUpdateCoordinator):
                     _LOGGER.debug("MLO state poll failed: %s", err)
                 finally:
                     self._last_wifi_detail_poll = now
+
+            # ---- Local patch v2: QoS + TWT (30s) ----
+            if (now - self._last_ctrl_poll) >= 30:
+                try:
+                    qos = await self._api.get_qos_info()
+                    if qos.get("devices") is not None:
+                        self._data.extra["qos"] = qos
+                except (MiWiFiConnectionError, MiWiFiAuthError) as err:
+                    _LOGGER.debug("QoS info poll failed: %s", err)
+                try:
+                    self._data.extra["twt"] = await self._api.get_twt()
+                except (MiWiFiConnectionError, MiWiFiAuthError) as err:
+                    _LOGGER.debug("TWT state poll failed: %s", err)
+                finally:
+                    self._last_ctrl_poll = now
 
             # ---- Merge device data ----
             self._data.get_merged_devices()
