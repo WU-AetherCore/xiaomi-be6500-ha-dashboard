@@ -171,6 +171,8 @@ Object.assign(states[PREFIX + 'online_devices'].attributes, {
     { ssid: 'WU', band: '2.4G', channel: 6, mode: '11ax', encryption: 'psk2', clients: 6 },
     { ssid: 'WU_5G', band: '5G', channel: 40, mode: '11ax', encryption: 'psk2', clients: 2 },
   ],
+  /* 真实 BE6500 未开启 MLO 时 mlo_enable=0，加上 ?mlo=1 可预览已开启 Wi-Fi 7 的样式 */
+  mlo: { enabled: new URLSearchParams(location.search).get('mlo') === '1', supported: true },
 });
 st(PREFIX + 'cpu_load', 0, '%', FN + 'CPU 负载');
 Object.assign(states[PREFIX + 'cpu_load'].attributes, { cores: 4, frequency: '1100MHz' });

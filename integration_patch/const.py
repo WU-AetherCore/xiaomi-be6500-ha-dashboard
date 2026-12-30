@@ -93,6 +93,7 @@ API_REBOOT = "/api/xqsystem/reboot"               # Reboot router
 # Extra read-only endpoints (local patch: Wi-Fi clients / WAN details)
 API_WIFI_CLIENTS = "/api/xqnetwork/wifi_connect_devices"  # Connected Wi-Fi clients (signal/band index)
 API_WAN_INFO = "/api/xqnetwork/wan_info"                  # WAN connection details (IP/gateway/DNS/type)
+API_HOSTAP_MLO = "/api/xqnetwork/get_hostap_mlo"          # MLO (Wi-Fi 7 multi-link) switch state
 
 # Login algorithm constants
 PUBLIC_KEY = "a2ffa5c9be07488bbb04a3a47d3c5f6a"

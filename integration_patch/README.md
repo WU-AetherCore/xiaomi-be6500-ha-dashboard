@@ -10,6 +10,7 @@
 - 新增常量：
   - `API_WIFI_CLIENTS = "/api/xqnetwork/wifi_connect_devices"`（设备信号与频段）
   - `API_WAN_INFO = "/api/xqnetwork/wan_info"`（外网连接信息）
+  - `API_HOSTAP_MLO = "/api/xqnetwork/get_hostap_mlo"`（MLO / Wi-Fi 7 开关状态）
 
 ### 2. `api.py`
 
@@ -18,16 +19,17 @@
   - 解析 `dev` 列表，带出每台设备的 `upspeed` / `downspeed` / 累计流量 / IP 等（用于设备级实时速率）。
 - 新增 `get_wifi_clients()`：解析 `/api/xqnetwork/wifi_connect_devices` 返回的 `clients`（mac、wifiIndex、signal）。
 - 新增 `get_wan_info()`：返回 WAN 连接状态、IP、网关、DNS、IPv6 等信息。
-- 新增 `get_wifi_detail_all()`：解析双频 `bands`（SSID、band、channel、mode、encryption）。
+- 新增 `get_wifi_detail_all()`：解析双频 `bands`（SSID、band、channel、mode、encryption）。频段优先按信道判断（1~14 → 2.4G，≥36 → 5G），信道为 0（自动）时按 `wl1/wifi0`=2.4G、`wl0/wifi1`=5G 兜底。
+- 新增 `get_hostap_mlo()`：只读 `/api/xqnetwork/get_hostap_mlo`，返回 `{enabled, supported}`。用于修正 BE6500 “Wi-Fi 7 硬件但固件单频段 `wifimode` 固定报 `11ax`” 的误判：MLO 未开启时双频实际跑 Wi-Fi 6，开启后才进入 Wi-Fi 7（802.11be）。
 - `get_device_list()`：补充 `online_seconds`（取自 `statistics.online`，真实在线秒数）和 `wifi_dev`（`statistics.dev`，判断 2.4G/5G 的兜底）。
 
 ### 3. `coordinator.py`
 
-- `MiWiFiRouterData` 增加 `extra` 缓存字典，用于放 `wifi_clients`、`wan`、`wifi` 详情。
+- `MiWiFiRouterData` 增加 `extra` 缓存字典，用于放 `wifi_clients`、`wan`、`wifi`、`mlo`。
 - 轮询分层调整（本地补丁）：
   - 每个周期（2 秒）拉 `get_status()`，这是实时速率与设备级速率的数据来源。
   - `wifi_connect_devices`（信号/频段）改为 **10 秒**一次（避免每 2 秒多发一个请求增加路由器负担）。
-  - `wan_info` 与 `wifi_detail_all` 保持 **60 秒**一次。
+  - `wan_info` 保持 **60 秒**一次；`wifi_detail_all` 与 `get_hostap_mlo` 共用独立的 60 秒计时（互不阻塞，失败也不会每 2 秒重试轰炸路由器）。
   - 设备列表保持 30 秒一次（在线数量变化时会立即触发一次）。
 - `get_merged_devices()`：**始终使用 `status` 返回的每台设备速率**（`upspeed`/`downspeed`），不再只在设备列表速度为 0 时才覆盖。原因：`status` 每 2 秒拉一次，而 `device_list` 每 30 秒拉一次，原来设备级实时速率最多滞后 30 秒。
 
@@ -45,6 +47,7 @@
   - `uptime`：路由器运行时长（秒）。
   - `wan`：外网信息（连接类型、IPv4、网关、DNS 等，取自 `wan_info`）。
   - `wifi`：双频列表 `[{ssid, band, channel, mode, encryption, clients}]`（其中 `encryption` 与各频段在线设备数为本地补充）。
+  - `mlo`：`{enabled, supported}`，来自 `get_hostap_mlo`，卡片据此显示「Wi-Fi 7」或「Wi-Fi 6 模式」并给出说明。
 
 ## 二、如何应用
 
@@ -83,7 +86,7 @@ rm -rf custom_components/miwifi_router/__pycache__
 ## 三、应用后如何验证
 
 1. 重启后到「设置 → 设备与服务 → MiWiFi Router」确认实体正常、没有报错。
-2. 「开发者工具 → 状态」检查 `sensor.<你的路由器>_online_devices` 的属性中是否出现 `uptime`、`wan`、`wifi`（`wifi` 里应包含 `encryption`）。
+2. 「开发者工具 → 状态」检查 `sensor.<你的路由器>_online_devices` 的属性中是否出现 `uptime`、`wan`、`wifi`、`mlo`（`wifi` 里应包含 `encryption`；`mlo` 应类似 `{"enabled": false, "supported": true}`，表示 BE6500 支持 Wi-Fi 7 但当前未开 MLO）。
 3. 检查任意 `device_tracker.<设备>` 属性是否出现 `band`、`signal_percent`、`ssid`、`online_seconds`。
 4. 速率实体 `sensor.<你的路由器>_download_speed` 的 `last_updated` 大约每 2 秒有机会更新（实际可见数值变化约 5 秒一次，因为路由器接口 5 秒才刷新，见主 README）。
 

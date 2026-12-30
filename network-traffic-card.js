@@ -4,7 +4,7 @@
  * 数据源：HA recorder 长期统计（statistics_during_period）
  */
 
-const VERSION = '1.4.0';
+const VERSION = '1.5.0';
 
 /* ------------------------------------------------------------------ */
 /* 常量                                                                */
@@ -78,6 +78,7 @@ const ICONS = {
   down: '<path d="M12 4v16M6 14l6 6 6-6"/>',
   up: '<path d="M12 20V4M6 10l6-6 6 6"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
   cpu: '<rect x="7" y="7" width="10" height="10" rx="2"/><path d="M9 3v4M15 3v4M9 17v4M15 17v4M3 9h4M3 15h4M17 9h4M17 15h4"/>',
   mem: '<rect x="4" y="6" width="16" height="12" rx="2"/><path d="M8 6V4M12 6V4M16 6V4M8 20v-2M12 20v-2M16 20v-2"/>',
   temp: '<path d="M10 14V5a2 2 0 1 1 4 0v9a4 4 0 1 1-4 0z"/><path d="M12 9v7"/>',
@@ -108,25 +109,27 @@ function pickIcon(key, name) {
 function fmtSpeedParts(mbs) {
   if (mbs == null || isNaN(mbs) || mbs < 0) return { num: '0', unit: 'KB/s' };
   if (mbs >= 1) return { num: mbs.toFixed(2), unit: 'MB/s' };
-  const kb = mbs * 1024;
+  // HA 集成按 1000 进制换算（MB/s → kB/s），这里保持一致
+  const kb = mbs * 1000;
   if (kb >= 1) return { num: kb >= 100 ? kb.toFixed(0) : kb.toFixed(1), unit: 'KB/s' };
-  return { num: '0', unit: 'KB/s' };
+  return { num: kb > 0 ? kb.toFixed(2) : '0', unit: 'KB/s' };
 }
 function fmtSpeed(mbs) { const p = fmtSpeedParts(mbs); return p.num + ' ' + p.unit; }
 
 function fmtBytesParts(gb) {
   if (gb == null || isNaN(gb) || gb <= 0) return { num: '0', unit: 'MB' };
+  // 集成输出单位为 GB（1000 进制，与 HA 一致）
   if (gb >= 1) return { num: gb >= 100 ? gb.toFixed(1) : gb.toFixed(2), unit: 'GB' };
-  const mb = gb * 1024;
+  const mb = gb * 1000;
   if (mb >= 1) return { num: mb >= 100 ? mb.toFixed(0) : mb.toFixed(1), unit: 'MB' };
-  return { num: (gb * 1024 * 1024).toFixed(0), unit: 'KB' };
+  return { num: (gb * 1e6).toFixed(0), unit: 'KB' };
 }
 function fmtBytes(gb) { const p = fmtBytesParts(gb); return p.num + ' ' + p.unit; }
 
 function pickUnit(maxGB) {
   if (maxGB >= 1) return { mul: 1, unit: 'GB' };
-  if (maxGB * 1024 >= 1) return { mul: 1024, unit: 'MB' };
-  return { mul: 1024 * 1024, unit: 'KB' };
+  if (maxGB * 1000 >= 1) return { mul: 1000, unit: 'MB' };
+  return { mul: 1e6, unit: 'KB' };
 }
 
 function niceMax(v) {
@@ -340,16 +343,31 @@ function encLabel(e) {
   if (s === 'psk') return 'WPA-PSK';
   if (s === 'sae') return 'WPA3-SAE';
   if (s === 'psk-mixed' || s === 'psk2+psk3' || s === 'sae-mixed') return 'WPA2/WPA3';
+  if (s === 'owe') return 'WPA3-OWE';
+  if (s === 'wpa3' || s === 'wpa3-psk' || s === 'sae-ext') return 'WPA3';
+  if (s === 'none' || s === 'open') return '无加密';
   return s.toUpperCase();
 }
 
-function wifiGen(mode) {
+// 路由器单频段实际运行制式：MLO 开启时 BE6500 进入 Wi-Fi 7（802.11be），
+// 否则固件把 wifimode 报成 11ax（Wi-Fi 6）——这也是 BE6500 只显示 Wi-Fi 6 的原因。
+function wifiGen(mode, mloOn) {
+  if (mloOn) return 'Wi-Fi 7';
   const m = String(mode || '').toLowerCase();
   if (m.includes('be')) return 'Wi-Fi 7';
   if (m.includes('ax')) return 'Wi-Fi 6';
   if (m.includes('ac')) return 'Wi-Fi 5';
   if (m.includes('11n') || m === 'n') return 'Wi-Fi 4';
   return mode ? String(mode) : '';
+}
+
+function wifiTag(w, mlo) {
+  const on = !!(mlo && mlo.enabled);
+  const gen = wifiGen(w && w.mode, on);
+  if (!gen) return '';
+  // 硬件支持 Wi-Fi 7 但未开 MLO 时，明确标注“模式”，避免误以为路由器是 Wi-Fi 6
+  if (!on && mlo && mlo.supported && gen === 'Wi-Fi 6') return gen + ' 模式';
+  return gen;
 }
 
 /* ------------------------------------------------------------------ */
@@ -456,6 +474,9 @@ function buildArea(o) {
       });
       return h;
     },
+    hit(px) {
+      return n <= 1 ? 0 : Math.max(0, Math.min(n - 1, Math.round((px - padL) / iw * (n - 1))));
+    },
     tipHtml(i) {
       let t = `<div class="tip-t">${o.labels[i]}</div>`;
       ser.forEach((s, si) => {
@@ -531,6 +552,9 @@ function buildBars(o) {
     hoverHtml(i) {
       const gx = padL + gw * i;
       return `<rect x="${(gx + 1).toFixed(1)}" y="${padT}" width="${(gw - 2).toFixed(1)}" height="${ih}" rx="6" fill="rgba(255,255,255,.05)"/>`;
+    },
+    hit(px) {
+      return Math.max(0, Math.min(n - 1, Math.floor((px - padL) / gw)));
     },
     tipHtml(i) {
       let t = `<div class="tip-t">${o.labels[i]}</div>`;
@@ -1065,12 +1089,14 @@ class NetworkTrafficCard extends HTMLElement {
     const tSt = this._hass && this._hass.states[WAN.temp];
     const ca = (cSt && cSt.attributes) || {};
     const ma = (mSt && mSt.attributes) || {};
+    const mloRaw = (oa.mlo && typeof oa.mlo === 'object') ? oa.mlo : null;
     const router = {
       onlineTotal: Number(oa.total_devices) || 0,
       offlineTotal: Number(oa.offline_devices) || 0,
       uptime: Number(oa.uptime) || 0,
       wan: (oa.wan && typeof oa.wan === 'object') ? oa.wan : null,
       wifi: Array.isArray(oa.wifi) ? oa.wifi : [],
+      mlo: mloRaw ? { enabled: !!mloRaw.enabled, supported: !!mloRaw.supported } : null,
       cpu: cSt ? parseFloat(cSt.state) : NaN,
       cores: ca.cores, hz: ca.frequency,
       mem: mSt ? parseFloat(mSt.state) : NaN,
@@ -1165,7 +1191,8 @@ class NetworkTrafficCard extends HTMLElement {
       kpi: {
         dl: shown.totalDl, ul: shown.totalUl,
         subDl, subUl,
-        rtDlPeak: Math.max(...rtDlAll, 0), rtUlPeak: Math.max(...rtUlAll, 0),
+        // 近 1 小时 = 最近 12 个 5 分钟采样点
+        rtDlPeak: Math.max(...rtDlAll.slice(-12), 0), rtUlPeak: Math.max(...rtUlAll.slice(-12), 0),
         rtDlSpark: rtDlAll.slice(-12), rtUlSpark: rtUlAll.slice(-12),
         wanDl: stateNum(WAN.dl_speed), wanUl: stateNum(WAN.ul_speed),
       },
@@ -1331,25 +1358,34 @@ class NetworkTrafficCard extends HTMLElement {
       <div class="rt-kv"><span>方式</span><b>${this._esc(wanType || '--')}</b><span>网关</span><b>${this._esc(wan.gateway || '--')}</b></div>
       <div class="rt-kv"><span>DNS</span><b>${this._esc(wan.dns || '--')}</b><span>IPv6</span><b>${wan.ipv6_up ? '已启用' : '未启用'}</b></div>
     </div>` : '';
+    const mlo = rt.mlo;
     const wifiCards = (rt.wifi || []).map(w => {
       const is5 = w.band === '5G';
+      const tag = wifiTag(w, mlo);
+      const tagTitle = (mlo && mlo.supported && !mlo.enabled) ? 'BE6500 硬件支持 Wi-Fi 7，开启 MLO 多链路后切换到 Wi-Fi 7' : '';
       return `<div class="rt-card wifi ${is5 ? 'w5' : 'w24'}">
-        <div class="rt-hd"><span class="rt-ic">${icon('wifi', 15)}</span><span>${this._esc(w.band || 'Wi-Fi')} Wi-Fi</span><span class="rt-tag">${this._esc(wifiGen(w.mode) || '')}</span></div>
+        <div class="rt-hd"><span class="rt-ic">${icon('wifi', 15)}</span><span>${this._esc(w.band || 'Wi-Fi')} Wi-Fi</span><span class="rt-tag"${tagTitle ? ` title="${tagTitle}"` : ''}>${this._esc(tag)}</span></div>
         <div class="rt-big">${this._esc(w.ssid || '--')}</div>
         <div class="rt-kv"><span>信道</span><b>${w.channel || '--'}</b><span>在线设备</span><b>${w.clients != null ? w.clients + ' 台' : '--'}</b></div>
         <div class="rt-kv"><span>加密</span><b>${this._esc(encLabel(w.encryption))}</b><span>频段</span><b>${this._esc(w.band || '--')}</b></div>
       </div>`;
     }).join('');
+    const wifiNote = (mlo && mlo.enabled)
+      ? `<div class="rt-note ok">${icon('wifi', 14)}<span><b>MLO 多链路已开启</b>，正以 Wi-Fi 7（802.11be）模式运行。</span></div>`
+      : ((mlo && mlo.supported)
+        ? `<div class="rt-note warn">${icon('info', 14)}<span>BE6500 是 <b>Wi-Fi 7</b> 路由器，但当前<b>未开启 MLO 多链路</b>，双频实际运行在 Wi-Fi 6 模式。到路由器后台「Wi-Fi 设置 → MLO 设置」开启（需先开启多频合一、关闭 Wi-Fi 5 兼容模式），这里会自动显示 Wi-Fi 7。</span></div>`
+        : '');
     const routerPanel = `
       <section class="panel rt-panel">
         <div class="panel-hd">
           <div>
-            <h2>路由器状态</h2>
-            <p class="panel-sub">小米 BE6500 · 系统 / 外网 / 双频 Wi-Fi · 系统与速率 2 秒刷新，WAN 与 Wi-Fi 60 秒刷新</p>
+            <h2>路由器状态 <span class="rt-hw">Wi-Fi 7 路由器</span></h2>
+            <p class="panel-sub">小米 BE6500 · 系统 / 外网 / 双频 Wi-Fi · 系统与速率 2 秒刷新，WAN、Wi-Fi 与 MLO 60 秒刷新</p>
           </div>
           <span class="rt-upd">${icon('clock', 13)} 更新于 <b data-live="clock">--:--:--</b></span>
         </div>
         <div class="rt-grid">${sysCard}${wanCard}${wifiCards}</div>
+        ${wifiNote}
       </section>`;
 
     // ---- 设置面板 ----
@@ -1571,12 +1607,14 @@ class NetworkTrafficCard extends HTMLElement {
       if (!meta) return;
       const tip = wrap.querySelector('.tip');
       const hv = wrap.querySelector('.hvg');
-      wrap.onmousemove = (e) => {
+      let hideTimer = null;
+      const hide = () => { if (tip) tip.classList.remove('on'); if (hv) hv.innerHTML = ''; };
+      const showAt = (clientX) => {
         const r = wrap.getBoundingClientRect();
-        const px = e.clientX - r.left;
+        const px = clientX - r.left;
         const { n, padL, padR, W } = meta;
-        if (px < padL - 8 || px > W - padR + 8) { wrap.onmouseleave(); return; }
-        let i = n <= 1 ? 0 : Math.round((px - padL) / (W - padL - padR) * (n - 1));
+        if (px < padL - 8 || px > W - padR + 8) { hide(); return; }
+        let i = meta.hit ? meta.hit(px) : (n <= 1 ? 0 : Math.round((px - padL) / (W - padL - padR) * (n - 1)));
         i = Math.max(0, Math.min(n - 1, i));
         if (hv) hv.innerHTML = meta.hoverHtml(i);
         if (tip) {
@@ -1589,10 +1627,12 @@ class NetworkTrafficCard extends HTMLElement {
           tip.style.top = '8px';
         }
       };
-      wrap.onmouseleave = () => {
-        if (tip) tip.classList.remove('on');
-        if (hv) hv.innerHTML = '';
-      };
+      wrap.onmousemove = (e) => showAt(e.clientX);
+      wrap.onmouseleave = hide;
+      // 触屏：按住 / 滑动时显示当前点数值，松手 3 秒后收起
+      wrap.ontouchstart = (e) => { clearTimeout(hideTimer); if (e.touches && e.touches[0]) showAt(e.touches[0].clientX); };
+      wrap.ontouchmove = (e) => { clearTimeout(hideTimer); if (e.touches && e.touches[0]) showAt(e.touches[0].clientX); };
+      wrap.ontouchend = () => { clearTimeout(hideTimer); hideTimer = setTimeout(hide, 3000); };
     });
   }
 
@@ -2020,6 +2060,20 @@ class NetworkTrafficCard extends HTMLElement {
     .rt-tag { margin-left: auto; font-size: 10.5px; font-weight: 600; color: var(--dim); background: rgba(255,255,255,.06); padding: 1px 7px; border-radius: 999px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 64%; }
     .rt-tag.ok { color: #86efac; background: rgba(52,211,153,.12); }
     .rt-tag.bad { color: #fca5a5; background: rgba(248,113,113,.14); }
+    .rt-hw { font-size: 10.5px; font-weight: 700; letter-spacing: .2px; color: #b9d2ff; background: rgba(79,140,255,.16); border: 1px solid rgba(79,140,255,.32); padding: 2px 8px; border-radius: 999px; }
+    .rt-note {
+      display: flex; align-items: flex-start; gap: 8px; margin-top: 10px; padding: 9px 12px;
+      border-radius: 10px; font-size: 12px; line-height: 1.65; color: #c9d4e6;
+      background: rgba(255,255,255,.035); border: 1px solid rgba(255,255,255,.07);
+    }
+    .rt-note svg { flex: none; margin-top: 3px; }
+    .rt-note b { color: #fff; font-weight: 700; }
+    .rt-note.warn { background: rgba(237,182,108,.09); border-color: rgba(237,182,108,.28); color: #f0d3a4; }
+    .rt-note.warn b { color: #ffe2b5; }
+    .rt-note.warn svg { color: #edb66c; }
+    .rt-note.ok { background: rgba(66,201,186,.09); border-color: rgba(66,201,186,.28); color: #a9e6de; }
+    .rt-note.ok b { color: #d6fbf6; }
+    .rt-note.ok svg { color: #42c9ba; }
     .rt-big { margin-top: 9px; font-size: 18px; font-weight: 700; letter-spacing: .2px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .rt-kv { margin-top: 7px; display: grid; grid-template-columns: auto minmax(0,1fr) auto minmax(0,1fr); align-items: baseline; gap: 2px 6px; font-size: 11.5px; }
     .rt-kv span { color: var(--dim2); white-space: nowrap; }

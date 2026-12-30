@@ -9,20 +9,29 @@
  DEFAULT_DEVICE_SCAN_INTERVAL = 30  # seconds - for device list details
  
  # Per-device sensor configuration
-@@ -90,6 +90,10 @@
+@@ -90,6 +90,11 @@
  API_SYSTEM_STATUS = "/api/xqsystem/status"       # System status with WAN statistics
  API_REBOOT = "/api/xqsystem/reboot"               # Reboot router
  
 +# Extra read-only endpoints (local patch: Wi-Fi clients / WAN details)
 +API_WIFI_CLIENTS = "/api/xqnetwork/wifi_connect_devices"  # Connected Wi-Fi clients (signal/band index)
 +API_WAN_INFO = "/api/xqnetwork/wan_info"                  # WAN connection details (IP/gateway/DNS/type)
++API_HOSTAP_MLO = "/api/xqnetwork/get_hostap_mlo"          # MLO (Wi-Fi 7 multi-link) switch state
 +
  # Login algorithm constants
  PUBLIC_KEY = "a2ffa5c9be07488bbb04a3a47d3c5f6a"
  
 --- a/custom_components/miwifi_router/api.py
 +++ b/custom_components/miwifi_router/api.py
-@@ -119,6 +119,9 @@
+@@ -112,6 +112,7 @@
+ 
+ from .const import (
+     API_DEVICE_LIST,
++    API_HOSTAP_MLO,
+     API_INIT_INFO,
+     API_LOGIN,
+     API_LOGOUT,
+@@ -119,6 +120,9 @@
      API_NEWSTATUS,
      API_STATUS,
      API_SYSTEM_STATUS,
@@ -32,7 +41,7 @@
      PUBLIC_KEY,
  )
  
-@@ -943,6 +946,16 @@
+@@ -943,6 +947,16 @@
                  "total": mem.get("total", "0MB"),
              }
  
@@ -49,7 +58,7 @@
          # Extract device list with per-device speeds
          dev_list = data.get("dev", [])
          devices = []
-@@ -1055,6 +1068,9 @@
+@@ -1055,6 +1069,9 @@
                  "channel": d.get("channel", ""),
                  "signal": int(d.get("signal", 0)) if d.get("signal") else 0,
                  "type": d.get("type", ""),
@@ -59,7 +68,7 @@
              }
              devices.append(device)
          result["dev"] = devices
-@@ -1071,6 +1087,83 @@
+@@ -1071,6 +1088,110 @@
  
          return result
  
@@ -128,17 +137,44 @@
 +                channel = int(ch_info.get("channel", item.get("channel", 0)) or 0)
 +            except (TypeError, ValueError):
 +                channel = 0
++            ifname = str(item.get("ifname", "") or "")
++            device = str(item.get("device", "") or "")
++            # Band from channel when possible; fall back to the radio name when
++            # the channel is 0 (auto). On Xiaomi routers wl1/wifi0 = 2.4G, wl0/wifi1 = 5G.
++            if 0 < channel <= 14:
++                band = "2.4G"
++            elif channel >= 36:
++                band = "5G"
++            elif ifname == "wl1" or device.startswith("wifi0"):
++                band = "2.4G"
++            else:
++                band = "5G"
 +            bands.append({
-+                "ifname": str(item.get("ifname", "")),
++                "ifname": ifname,
 +                "ssid": str(item.get("ssid", "")),
 +                "channel": channel,
-+                "band": "2.4G" if 0 < channel <= 14 else "5G",
++                "band": band,
 +                "mode": str(item.get("wifimode", "")),
 +                "encryption": str(item.get("encryption", "")),
 +                "enabled": str(item.get("status", "0")) == "1",
 +                "hidden": str(item.get("hidden", "0")) == "1",
 +            })
 +        return {"bands": bands}
++
++    async def get_hostap_mlo(self) -> dict[str, Any]:
++        """Get MLO (Wi-Fi 7 multi-link operation) state. Local patch (read-only).
++
++        On Wi-Fi 7 Xiaomi routers (e.g. BE6500 / RN02) the per-band `wifimode`
++        field stays "11ax" even though the hardware is 802.11be capable; Wi-Fi 7
++        is actually active only when MLO is enabled (requires 多频合一 on and
++        Wi-Fi 5 compat mode off). This endpoint is what the router web UI uses
++        to draw its "MLO 设置" switch.
++        """
++        data = await self._api_get(API_HOSTAP_MLO)
++        return {
++            "enabled": str(data.get("mlo_enable", 0)) == "1",
++            "supported": str(data.get("mlo_support", 0)) == "1",
++        }
 +
      async def get_init_info(self) -> dict[str, Any]:
          """Get router hardware/firmware info (cached for 5 minutes)."""
@@ -149,8 +185,8 @@
          self.init_info: dict[str, Any] = {}
          # Merged device data from all sources
          self.devices: dict[str, dict[str, Any]] = {}
-+        # Extra read-only data (local patch): Wi-Fi clients / WAN / band details
-+        self.extra: dict[str, Any] = {"wifi_clients": {}, "wan": {}, "wifi": []}
++        # Extra read-only data (local patch): Wi-Fi clients / WAN / band details / MLO state
++        self.extra: dict[str, Any] = {"wifi_clients": {}, "wan": {}, "wifi": [], "mlo": {}}
          # Previous online count for change detection
          self._prev_online_count: int = -1
  
@@ -174,17 +210,18 @@
                  # Fill in any missing fields from status
                  for key, value in dev.items():
                      if key not in merged[mac] or not merged[mac][key]:
-@@ -204,6 +203,9 @@
+@@ -204,6 +203,10 @@
          # Track device list poll timing
          self._last_device_poll: float = 0
          self._last_init_poll: float = 0
 +        # Local patch: track WAN / Wi-Fi band detail poll timing
 +        self._last_wan_poll: float = 0
 +        self._last_wifi_poll: float = 0
++        self._last_wifi_detail_poll: float = 0
          # Re-authorization flag — starts True so first update will login
          self._is_reauthorization: bool = True
          # First update flag — enables retry with backoff
-@@ -280,6 +282,30 @@
+@@ -280,6 +283,40 @@
                  except (MiWiFiConnectionError, MiWiFiAuthError) as err:
                      _LOGGER.debug("Init info poll failed: %s", err)
  
@@ -199,18 +236,28 @@
 +                except (MiWiFiConnectionError, MiWiFiAuthError) as err:
 +                    _LOGGER.debug("Wi-Fi clients poll failed: %s", err)
 +
-+            # ---- Local patch: WAN info + Wi-Fi band detail (60s) ----
++            # ---- Local patch: WAN info (60s) ----
 +            if (now - self._last_wan_poll) >= 60:
 +                try:
 +                    self._data.extra["wan"] = await self._api.get_wan_info()
-+                    self._last_wan_poll = now
 +                except (MiWiFiConnectionError, MiWiFiAuthError) as err:
 +                    _LOGGER.debug("WAN info poll failed: %s", err)
++                finally:
++                    self._last_wan_poll = now
++
++            # ---- Local patch: Wi-Fi band detail + MLO state (60s) ----
++            if (now - self._last_wifi_detail_poll) >= 60:
 +                try:
 +                    wd = await self._api.get_wifi_detail_all()
 +                    self._data.extra["wifi"] = wd.get("bands", [])
 +                except (MiWiFiConnectionError, MiWiFiAuthError) as err:
 +                    _LOGGER.debug("Wi-Fi detail poll failed: %s", err)
++                try:
++                    self._data.extra["mlo"] = await self._api.get_hostap_mlo()
++                except (MiWiFiConnectionError, MiWiFiAuthError) as err:
++                    _LOGGER.debug("MLO state poll failed: %s", err)
++                finally:
++                    self._last_wifi_detail_poll = now
 +
              # ---- Merge device data ----
              self._data.get_merged_devices()
@@ -267,7 +314,7 @@
      @staticmethod
 --- a/custom_components/miwifi_router/sensor.py
 +++ b/custom_components/miwifi_router/sensor.py
-@@ -414,10 +414,42 @@
+@@ -414,10 +414,50 @@
              online = status.get("count", {}).get("online", 0)
              total = status.get("count", {}).get("all", 0)
              self._attr_native_value = online
@@ -287,6 +334,14 @@
 +            wan = extra.get("wan") or {}
 +            if wan:
 +                attrs["wan"] = wan
++            mlo = extra.get("mlo") or {}
++            if mlo:
++                # Local patch: Wi-Fi 7 MLO state (hardware may be 802.11be
++                # capable while the radios still run 11ax with MLO disabled)
++                attrs["mlo"] = {
++                    "enabled": bool(mlo.get("enabled")),
++                    "supported": bool(mlo.get("supported")),
++                }
 +            clients = extra.get("wifi_clients") or {}
 +            count_by_band: dict[str, int] = {}
 +            for c in clients.values():

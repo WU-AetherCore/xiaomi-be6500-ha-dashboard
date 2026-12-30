@@ -54,8 +54,8 @@ class MiWiFiRouterData:
         self.init_info: dict[str, Any] = {}
         # Merged device data from all sources
         self.devices: dict[str, dict[str, Any]] = {}
-        # Extra read-only data (local patch): Wi-Fi clients / WAN / band details
-        self.extra: dict[str, Any] = {"wifi_clients": {}, "wan": {}, "wifi": []}
+        # Extra read-only data (local patch): Wi-Fi clients / WAN / band details / MLO state
+        self.extra: dict[str, Any] = {"wifi_clients": {}, "wan": {}, "wifi": [], "mlo": {}}
         # Previous online count for change detection
         self._prev_online_count: int = -1
 
@@ -206,6 +206,7 @@ class MiWiFiCoordinator(DataUpdateCoordinator):
         # Local patch: track WAN / Wi-Fi band detail poll timing
         self._last_wan_poll: float = 0
         self._last_wifi_poll: float = 0
+        self._last_wifi_detail_poll: float = 0
         # Re-authorization flag — starts True so first update will login
         self._is_reauthorization: bool = True
         # First update flag — enables retry with backoff
@@ -293,18 +294,28 @@ class MiWiFiCoordinator(DataUpdateCoordinator):
                 except (MiWiFiConnectionError, MiWiFiAuthError) as err:
                     _LOGGER.debug("Wi-Fi clients poll failed: %s", err)
 
-            # ---- Local patch: WAN info + Wi-Fi band detail (60s) ----
+            # ---- Local patch: WAN info (60s) ----
             if (now - self._last_wan_poll) >= 60:
                 try:
                     self._data.extra["wan"] = await self._api.get_wan_info()
-                    self._last_wan_poll = now
                 except (MiWiFiConnectionError, MiWiFiAuthError) as err:
                     _LOGGER.debug("WAN info poll failed: %s", err)
+                finally:
+                    self._last_wan_poll = now
+
+            # ---- Local patch: Wi-Fi band detail + MLO state (60s) ----
+            if (now - self._last_wifi_detail_poll) >= 60:
                 try:
                     wd = await self._api.get_wifi_detail_all()
                     self._data.extra["wifi"] = wd.get("bands", [])
                 except (MiWiFiConnectionError, MiWiFiAuthError) as err:
                     _LOGGER.debug("Wi-Fi detail poll failed: %s", err)
+                try:
+                    self._data.extra["mlo"] = await self._api.get_hostap_mlo()
+                except (MiWiFiConnectionError, MiWiFiAuthError) as err:
+                    _LOGGER.debug("MLO state poll failed: %s", err)
+                finally:
+                    self._last_wifi_detail_poll = now
 
             # ---- Merge device data ----
             self._data.get_merged_devices()

@@ -429,6 +429,14 @@ class MiWiFiRouterSensor(CoordinatorEntity[MiWiFiCoordinator], SensorEntity):
             wan = extra.get("wan") or {}
             if wan:
                 attrs["wan"] = wan
+            mlo = extra.get("mlo") or {}
+            if mlo:
+                # Local patch: Wi-Fi 7 MLO state (hardware may be 802.11be
+                # capable while the radios still run 11ax with MLO disabled)
+                attrs["mlo"] = {
+                    "enabled": bool(mlo.get("enabled")),
+                    "supported": bool(mlo.get("supported")),
+                }
             clients = extra.get("wifi_clients") or {}
             count_by_band: dict[str, int] = {}
             for c in clients.values():

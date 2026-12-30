@@ -112,6 +112,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import (
     API_DEVICE_LIST,
+    API_HOSTAP_MLO,
     API_INIT_INFO,
     API_LOGIN,
     API_LOGOUT,
@@ -1152,17 +1153,44 @@ class MiWiFiAPIClient:
                 channel = int(ch_info.get("channel", item.get("channel", 0)) or 0)
             except (TypeError, ValueError):
                 channel = 0
+            ifname = str(item.get("ifname", "") or "")
+            device = str(item.get("device", "") or "")
+            # Band from channel when possible; fall back to the radio name when
+            # the channel is 0 (auto). On Xiaomi routers wl1/wifi0 = 2.4G, wl0/wifi1 = 5G.
+            if 0 < channel <= 14:
+                band = "2.4G"
+            elif channel >= 36:
+                band = "5G"
+            elif ifname == "wl1" or device.startswith("wifi0"):
+                band = "2.4G"
+            else:
+                band = "5G"
             bands.append({
-                "ifname": str(item.get("ifname", "")),
+                "ifname": ifname,
                 "ssid": str(item.get("ssid", "")),
                 "channel": channel,
-                "band": "2.4G" if 0 < channel <= 14 else "5G",
+                "band": band,
                 "mode": str(item.get("wifimode", "")),
                 "encryption": str(item.get("encryption", "")),
                 "enabled": str(item.get("status", "0")) == "1",
                 "hidden": str(item.get("hidden", "0")) == "1",
             })
         return {"bands": bands}
+
+    async def get_hostap_mlo(self) -> dict[str, Any]:
+        """Get MLO (Wi-Fi 7 multi-link operation) state. Local patch (read-only).
+
+        On Wi-Fi 7 Xiaomi routers (e.g. BE6500 / RN02) the per-band `wifimode`
+        field stays "11ax" even though the hardware is 802.11be capable; Wi-Fi 7
+        is actually active only when MLO is enabled (requires 多频合一 on and
+        Wi-Fi 5 compat mode off). This endpoint is what the router web UI uses
+        to draw its "MLO 设置" switch.
+        """
+        data = await self._api_get(API_HOSTAP_MLO)
+        return {
+            "enabled": str(data.get("mlo_enable", 0)) == "1",
+            "supported": str(data.get("mlo_support", 0)) == "1",
+        }
 
     async def get_init_info(self) -> dict[str, Any]:
         """Get router hardware/firmware info (cached for 5 minutes)."""

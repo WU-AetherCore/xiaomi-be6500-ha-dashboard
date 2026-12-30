@@ -1,6 +1,6 @@
 # 小米 BE6500 + Home Assistant 家庭网络流量监控面板
 
-> 用一台树莓派 5 + 小米 BE6500 路由器 + Home Assistant，自建一个**深色、可交互、数据永久保留**的家庭网络流量监控大屏。
+> 用一台树莓派 5 + 小米 BE6500（Wi-Fi 7 路由器）+ Home Assistant，自建一个**深色、可交互、数据永久保留**的家庭网络流量监控大屏。
 > 不依赖云服务，所有数据都在家里的局域网设备上；实时速率约 **2 秒级刷新**（路由器接口本身 5 秒更新一次，见下文说明）。
 
 ![仪表盘预览](docs/preview-dashboard.png)
@@ -31,6 +31,7 @@
 - **设备明细卡**：每台设备的总流量、下载/上传拆分、占比、实时速率、在线绿点、2.4G/5G 频段、IP、信号百分比、在线时长。
 - **实时在线设备面板**：按实时速率排序，离线设备置底变暗，点击联动。
 - **路由器状态面板**：在线数量、CPU 核心与负载、内存、温度、运行时长、型号；外网连接状态 / WAN IP / 网关 / DNS / IPv6；双频 Wi-Fi（SSID、信道、加密方式、协议、在线设备数）。
+- **Wi-Fi 7 / MLO 真实状态识别**：BE6500 是 Wi-Fi 7（802.11be）路由器，但固件在未开启 MLO 时会把每个频段的 `wifimode` 报成 `11ax`。卡片会额外读取路由器的 `get_hostap_mlo` 状态：**MLO 关闭时显示「Wi-Fi 6 模式」并给出提示，MLO 开启后自动显示「Wi-Fi 7」**，不再误判硬件能力。
 - **设置面板**：时间范围快捷 chips、自定义日期、趋势图样式、排行榜数量、隐藏零流量设备、显示/隐藏实时面板、**导出当前范围 CSV**、恢复默认。
 - **偏好记忆**：时间范围、图表样式、排行榜方向/数量、隐藏零流量、选中的设备等都会记住；同时写入浏览器 localStorage 和 Home Assistant 账号（`frontend/set_user_data`），HA 重启、刷新、换浏览器、清缓存都能恢复。
 - **数据永久保留**：基于 Home Assistant recorder 长期统计（statistics），不会被路由器重启或断电清零。
@@ -102,6 +103,7 @@ preview.html?chart=bar              # 柱状图
 preview.html?set=last7              # 快捷范围：last7/last30/last90/last6m/last8m/last1y...
 preview.html?dev=wu                 # 默认选中某设备
 preview.html?custom=30              # 自定义最近 30 天
+preview.html?mlo=1                  # 模拟 MLO 已开启（Wi-Fi 7 模式）
 ```
 
 ## 完整部署步骤
@@ -301,6 +303,7 @@ YAML 卡片参数（可选，都可在界面设置面板里覆盖）：
 | `/api/xqnetwork/wifi_connect_devices` | Wi-Fi 客户端信号强度、所在频段 | 10 秒 |
 | `/api/xqnetwork/wan_info` | 外网连接类型、WAN IP、网关、DNS、IPv6 | 60 秒 |
 | `/api/xqnetwork/wifi_detail_all` | 双频 SSID、信道、协议、加密方式 | 60 秒 |
+| `/api/xqnetwork/get_hostap_mlo` | MLO（Wi-Fi 7 多链路）开关状态：`mlo_enable` / `mlo_support` | 60 秒 |
 | `/api/misystem/status`（`upTime`/`temperature`） | 运行时长、温度（BE6500 某些固件 temperature 返回 0） | 2 秒 |
 
 **重要限制与踩坑：**
@@ -310,6 +313,9 @@ YAML 卡片参数（可选，都可在界面设置面板里覆盖）：
 3. **不支持单设备限速、定时断网、流量封顶**：BE6500 这版固件的 API 里没有这些能力（只有全局 QoS 的 `set_wan_speed`），需要这些功能请用米家 App 手动设置。因此本项目没有做这些功能，而不是漏做。
 4. **温度可能始终为 0**：部分 BE6500 固件没有开放温度传感器。
 5. **设备实时速率精度**：路由器返回的是设备级近实时速率，不同固件单位可能是 B/s 或 KB/s，集成里有单位换算；如果发现数值差 1000 倍，请检查上游集成版本与固件返回字段。
+6. **BE6500 是 Wi-Fi 7 路由器，但默认可能只跑 Wi-Fi 6 模式**：`/api/xqnetwork/wifi_detail_all` 每个频段只返回 `wifimode: "11ax"`、`ax: "1"`，单看这个字段会误判成 Wi-Fi 6。实际上 BE6500（RN02）支持 802.11be，真正的 Wi-Fi 7 开关是 MLO：`/api/xqnetwork/get_hostap_mlo` 返回 `{"mlo_enable": 0, "mlo_support": 1}` 表示硬件支持但未开启。在路由器后台「Wi-Fi 设置 → MLO 设置」开启（要求先开多频合一、关闭 Wi-Fi 5 兼容模式）后，Wi-Fi 7 才会生效；本项目只读地读取并展示这个状态，不会替你修改路由器设置。另外「Wi-Fi 6 模式」提示里提到的“多频合一/Wi-Fi 5 兼容模式”也会影响 MLO 开关是否可点，以后台页面提示为准。
+7. **信号强度不是 dBm**：`/api/xqnetwork/wifi_connect_devices` 返回的 `signal` 是 0~127 的质量刻度（越大越好，不是负数 dBm），卡片按 `signal / 127` 换算成百分比，只适合比较相对强弱，不能与手机上的 dBm 直接对照。
+8. **频段判断**：优先按信道判断（1~14 为 2.4G，≥36 为 5G）；信道为 0（自动）时用 `wl1/wifi0`=2.4G、`wl0/wifi1`=5G 兜底，避免把自动信道的 2.4G 误标成 5G。
 
 ## 数据准确性、断电与重启
 
@@ -345,13 +351,19 @@ YAML 卡片参数（可选，都可在界面设置面板里覆盖）：
 **Q8：安全吗？会把路由器密码传到前端吗？**
 不会。路由器登录和密码只存在于 HA 后端的 `miwifi_router` 集成配置中；前端 JS 只读 HA 的统计与实体状态。`.storage` 和本仓库都不包含任何密码，请勿把自己带密码的配置文件或截图发到公开仓库。
 
+**Q9：为什么面板里显示「Wi-Fi 6 模式」？我的 BE6500 不是 Wi-Fi 7 吗？**
+你的设备确实是 Wi-Fi 7 路由器（BE6500，硬件支持 802.11be，`mlo_support=1`）。但小米固件在每个频段的 `wifi_detail_all` 里固定上报 `wifimode=11ax`，只有在路由器后台开启 **MLO（多链路加速）** 后 Wi-Fi 7 才真正启用；当前 `get_hostap_mlo` 返回 `mlo_enable=0`，所以双频实际仍跑在 Wi-Fi 6，面板标成「Wi-Fi 6 模式」并附黄条说明，避免把它误认为“识别错成 Wi-Fi 6”。想启用 Wi-Fi 7：浏览器打开 `http://192.168.1.1` → Wi-Fi 设置 → 确认开启“多频合一”、关闭“Wi-Fi 5 兼容模式” → 打开“MLO 多链路加速”（会重启 Wi-Fi 模块，所有设备会短暂断连，SSID 可能合并）。开启后无需改卡片，最多 60 秒自动变成标签「Wi-Fi 7」+ 绿色提示。如果你不想改动路由器，保持现状也完全正常，面板的说明就是如实反映当前模式。
+
+**Q10：为什么内存温度等数值有时显示 `--`？**
+BE6500 固件 1.0.64 的 `temperature` 返回 0，HA 里显示 `unknown`，卡片就显示 `--`；CPU 负载为 0 时同理显示 0%，都属于路由器没有上报而不是采集失败。
+
 ## 目录结构
 
 ```text
 .
 ├── README.md                        # 本文件
 ├── LICENSE                          # MIT
-├── network-traffic-card.js          # 核心：Lovelace 自定义卡片（单文件，v1.4.0）
+├── network-traffic-card.js          # 核心：Lovelace 自定义卡片（单文件，v1.5.0）
 ├── network_traffic_dashboard.yaml   # 仪表盘原始配置（可直接粘贴）
 ├── preview.html                     # 无 HA 的本地预览页（模拟数据）
 ├── integration_patch/
@@ -367,7 +379,8 @@ YAML 卡片参数（可选，都可在界面设置面板里覆盖）：
 
 ## 已知限制
 
-- 浏览器端只在桌面 Chromium/Edge 做了完整验证；移动端布局做了 390px 宽度适配，但悬浮提示在触屏上依赖点按，体验不如桌面。
+- 浏览器端只在桌面 Chromium/Edge 做了完整验证；移动端布局做了 390px 宽度适配，触屏上按住/滑动图表可显示当前点数值，松手 3 秒后收起。
+- 卡片按 1000 进制显示速率与流量（与集成输出的 `MB/s`、`GB` 一致）；如果你的集成单位改成 `KiB/MiB/GiB`，显示的小数位会有少量差异，需要自行调整 `fmtSpeedParts` / `fmtBytesParts`。
 - 前端卡片依赖 HA 的 `recorder/statistics_during_period` WebSocket API，需要 HA 2023 及以上（本项目在 2026.11.1 验证）。
 - 路由器补丁针对 BE6500 RN02 固件 1.0.64 验证；其它小米/红米路由型号接口可能不同，不保证通用。
 
