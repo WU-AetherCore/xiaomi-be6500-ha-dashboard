@@ -25,10 +25,10 @@
 
 ### 3. `coordinator.py`
 
-- `MiWiFiRouterData` 增加 `extra` 缓存字典，用于放 `wifi_clients`、`wan`、`wifi`、`mlo`。
+- `MiWiFiRouterData` 增加 `extra` 缓存字典，用于放 `wifi_clients`、`wan`、`wifi`、`mlo`。`wifi_clients` 初始为 `None`，首次成功拉取后才变为字典，这样实体属性可以区分「还没拉到 Wi-Fi 列表」和「在线但不在 Wi-Fi 列表（= 有线）」。
 - 轮询分层调整（本地补丁）：
   - 每个周期（2 秒）拉 `get_status()`，这是实时速率与设备级速率的数据来源。
-  - `wifi_connect_devices`（信号/频段）改为 **10 秒**一次（避免每 2 秒多发一个请求增加路由器负担）。
+  - `wifi_connect_devices`（信号/频段/判断有线）改为 **5 秒**一次；在线设备数量变化时会立刻刷新一次，避免新连上的 Wi-Fi 设备被短暂误判为有线。
   - `wan_info` 保持 **60 秒**一次；`wifi_detail_all` 与 `get_hostap_mlo` 共用独立的 60 秒计时（互不阻塞，失败也不会每 2 秒重试轰炸路由器）。
   - 设备列表保持 30 秒一次（在线数量变化时会立即触发一次）。
 - `get_merged_devices()`：**始终使用 `status` 返回的每台设备速率**（`upspeed`/`downspeed`），不再只在设备列表速度为 0 时才覆盖。原因：`status` 每 2 秒拉一次，而 `device_list` 每 30 秒拉一次，原来设备级实时速率最多滞后 30 秒。
@@ -37,7 +37,8 @@
 
 - 修复 `online_seconds` 取值：原来取 `self._dev_data.get("online", 0)`（部分接口返回 1，导致在线时长永远显示 1 秒），改为 `online_seconds` 字段并兜底 0。
 - 新增额外属性：
-  - `band`：`2.4G` / `5G`（优先由 `wifi_connect_devices` 的 `wifiIndex` 判断，1=2.4G、2=5G；再用 `wifi_dev` 的 `wl1`/`wl0` 兜底）。
+  - `access`：接入方式，`wifi`（在 Wi-Fi 客户端列表中）或 `wired`（设备在线但不在 Wi-Fi 客户端列表中，判定为有线以太网接入）。
+  - `band`：`2.4G` / `5G`（优先由 `wifi_connect_devices` 的 `wifiIndex` 判断，1=2.4G、2=5G；再用 `wifi_dev` 的 `wl1`/`wl0` 兜底，仅在非有线时使用）。
   - `signal_percent`：信号强度百分比（`signal / 127 * 100`，上限 100）。
   - `ssid`：设备连接的 Wi-Fi 名称（按频段从 Wi-Fi 详情匹配）。
 
@@ -87,7 +88,7 @@ rm -rf custom_components/miwifi_router/__pycache__
 
 1. 重启后到「设置 → 设备与服务 → MiWiFi Router」确认实体正常、没有报错。
 2. 「开发者工具 → 状态」检查 `sensor.<你的路由器>_online_devices` 的属性中是否出现 `uptime`、`wan`、`wifi`、`mlo`（`wifi` 里应包含 `encryption`；`mlo` 应类似 `{"enabled": false, "supported": true}`，表示 BE6500 支持 Wi-Fi 7 但当前未开 MLO）。
-3. 检查任意 `device_tracker.<设备>` 属性是否出现 `band`、`signal_percent`、`ssid`、`online_seconds`。
+3. 检查任意 `device_tracker.<设备>` 属性是否出现 `access`、`band`、`signal_percent`、`ssid`、`online_seconds`；其中 `access` 应为 `wifi` 或 `wired`，`wired` 的设备没有 `band`/`signal`。
 4. 速率实体 `sensor.<你的路由器>_download_speed` 的 `last_updated` 大约每 2 秒有机会更新（实际可见数值变化约 5 秒一次，因为路由器接口 5 秒才刷新，见主 README）。
 
 ## 四、回滚

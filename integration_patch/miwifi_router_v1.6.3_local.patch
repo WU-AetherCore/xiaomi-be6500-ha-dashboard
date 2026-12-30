@@ -181,16 +181,18 @@
          if self._init_info_cache and time.time() < self._init_info_expire:
 --- a/custom_components/miwifi_router/coordinator.py
 +++ b/custom_components/miwifi_router/coordinator.py
-@@ -54,6 +54,8 @@
+@@ -54,6 +54,10 @@
          self.init_info: dict[str, Any] = {}
          # Merged device data from all sources
          self.devices: dict[str, dict[str, Any]] = {}
 +        # Extra read-only data (local patch): Wi-Fi clients / WAN / band details / MLO state
-+        self.extra: dict[str, Any] = {"wifi_clients": {}, "wan": {}, "wifi": [], "mlo": {}}
++        # wifi_clients stays None until the first successful poll so entity attrs
++        # can tell "not fetched yet" apart from "online but wired".
++        self.extra: dict[str, Any] = {"wifi_clients": None, "wan": {}, "wifi": [], "mlo": {}}
          # Previous online count for change detection
          self._prev_online_count: int = -1
  
-@@ -105,14 +107,11 @@
+@@ -105,14 +109,11 @@
              if dev.get("devname", "") == "Others":
                  continue
              if mac in merged:
@@ -210,7 +212,7 @@
                  # Fill in any missing fields from status
                  for key, value in dev.items():
                      if key not in merged[mac] or not merged[mac][key]:
-@@ -204,6 +203,10 @@
+@@ -204,6 +205,10 @@
          # Track device list poll timing
          self._last_device_poll: float = 0
          self._last_init_poll: float = 0
@@ -221,12 +223,21 @@
          # Re-authorization flag — starts True so first update will login
          self._is_reauthorization: bool = True
          # First update flag — enables retry with backoff
-@@ -280,6 +283,40 @@
+@@ -265,6 +270,8 @@
+                     _LOGGER.debug(
+                         "Online count changed, triggering immediate device list poll"
+                     )
++                    # Also refresh Wi-Fi client list (band / wired detection) right away
++                    self._last_wifi_poll = 0
+                 try:
+                     self._data.device_list = await self._api.get_device_list()
+                     self._last_device_poll = now
+@@ -280,6 +287,40 @@
                  except (MiWiFiConnectionError, MiWiFiAuthError) as err:
                      _LOGGER.debug("Init info poll failed: %s", err)
  
-+            # ---- Local patch: Wi-Fi client signal/band (10s, tiny) ----
-+            if (now - self._last_wifi_poll) >= 10:
++            # ---- Local patch: Wi-Fi client signal/band (5s, tiny) ----
++            if (now - self._last_wifi_poll) >= 5:
 +                try:
 +                    wc = await self._api.get_wifi_clients()
 +                    self._data.extra["wifi_clients"] = {
@@ -273,35 +284,39 @@
  
          attrs: dict[str, Any] = {
              "mac": self._mac,
-@@ -277,6 +277,38 @@
+@@ -277,6 +277,42 @@
          if "hostname" in self._dev_data and self._dev_data["hostname"]:
              attrs["hostname"] = self._dev_data["hostname"]
  
-+        # Local patch: Wi-Fi band / signal / SSID (from wifi_connect_devices + wifi_detail_all)
++        # Local patch: access type (wired / wifi) + Wi-Fi band / signal / SSID
 +        try:
 +            extra = self.coordinator.router_data.extra or {}
-+            client = (extra.get("wifi_clients") or {}).get(self._mac.upper())
++            clients = extra.get("wifi_clients")
++            client = (clients or {}).get(self._mac.upper()) if clients is not None else None
++            band = ""
 +            if client:
 +                idx = int(client.get("wifi_index", 0) or 0)
 +                if idx == 1:
-+                    attrs["band"] = "2.4G"
++                    band = "2.4G"
 +                elif idx == 2:
-+                    attrs["band"] = "5G"
++                    band = "5G"
 +                sig = int(client.get("signal", 0) or 0)
 +                if sig:
 +                    attrs["signal"] = sig
 +                    attrs["signal_percent"] = min(100, int(round(sig / 127 * 100)))
-+            band = attrs.get("band")
-+            if not band:
++            elif self._is_connected and clients is not None:
++                # Online but not in the Wi-Fi client list → wired Ethernet
++                attrs["access"] = "wired"
++            if not band and attrs.get("access") != "wired":
 +                # Fallback from device_list statistics.dev (wl0=5G, wl1=2.4G)
 +                wdev = str(self._dev_data.get("wifi_dev", "") or "").lower()
 +                if wdev == "wl1":
 +                    band = "2.4G"
 +                elif wdev == "wl0":
 +                    band = "5G"
-+                if band:
-+                    attrs["band"] = band
 +            if band:
++                attrs["band"] = band
++                attrs["access"] = "wifi"
 +                for b in (extra.get("wifi") or []):
 +                    if b.get("band") == band and b.get("ssid"):
 +                        attrs["ssid"] = b.get("ssid")

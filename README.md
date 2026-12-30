@@ -28,12 +28,14 @@
 - **流量趋势图**：面积图 / 柱状图可切换；鼠标悬浮（桌面）或点按（触屏）显示当前时间点的下载、上传数值；支持今日按小时、本周/本月按天、今年按月，以及近 7 天 / 30 天 / 90 天 / 6 个月 / 8 个月 / 1 年 / 2 年 / 5 年 / 7 年 / 全部。
 - **自定义日期范围**：开始日期 ~ 结束日期自由选择（≤120 天按天，更长按月，同一天按小时）。
 - **设备流量排行**：下载/上传切换，前 5 / 前 8 / 全部，点击设备联动所有图表。
-- **设备明细卡**：每台设备的总流量、下载/上传拆分、占比、实时速率、在线绿点、2.4G/5G 频段、IP、信号百分比、在线时长。
-- **实时在线设备面板**：按实时速率排序，离线设备置底变暗，点击联动。
+- **设备明细卡**：每台设备的总流量、下载/上传拆分、占比、实时速率、在线绿点、**明确的接入方式标签（5G Wi-Fi / 2.4G Wi-Fi / 有线）**、IP、信号百分比、在线时长。
+- **设备重命名**：点击设备名旁的 ✎ 可自定义名称，改名后设备明细、实时在线、设备排行、趋势图标题、设备详情与 CSV 导出全部同步；并保存到 HA 账号，换浏览器/手机打开同样生效。
+- **设备详情页（双击进入）**：双击任意设备卡片或实时在线卡片进入该设备的独立详情页——顶部 5 张汇总卡（今日 / 本周 / 本月 / 今年 / 累计，可按范围点击切换）、主曲线/柱状图、近 12 个月流量柱状图、设备信息（在线状态、接入方式、IP、MAC、信号、在线时长、数据起点）；支持鼠标/触屏悬浮查看每个时间点数值；详情页内也能直接改名。
+- **实时在线设备面板**：按实时速率排序，离线设备置底变暗，点击联动；顶部汇总 Wi-Fi / 有线接入数量，每张卡片同样标出接入方式；双击同样进入设备详情。
 - **路由器状态面板**：在线数量、CPU 核心与负载、内存、温度、运行时长、型号；外网连接状态 / WAN IP / 网关 / DNS / IPv6；双频 Wi-Fi（SSID、信道、加密方式、协议、在线设备数）。
 - **Wi-Fi 7 / MLO 真实状态识别**：BE6500 是 Wi-Fi 7（802.11be）路由器，但固件在未开启 MLO 时会把每个频段的 `wifimode` 报成 `11ax`。卡片会额外读取路由器的 `get_hostap_mlo` 状态：**MLO 关闭时显示「Wi-Fi 6 模式」并给出提示，MLO 开启后自动显示「Wi-Fi 7」**，不再误判硬件能力。
 - **设置面板**：时间范围快捷 chips、自定义日期、趋势图样式、排行榜数量、隐藏零流量设备、显示/隐藏实时面板、**导出当前范围 CSV**、恢复默认。
-- **偏好记忆**：时间范围、图表样式、排行榜方向/数量、隐藏零流量、选中的设备等都会记住；同时写入浏览器 localStorage 和 Home Assistant 账号（`frontend/set_user_data`），HA 重启、刷新、换浏览器、清缓存都能恢复。
+- **偏好记忆**：时间范围、图表样式、排行榜方向/数量、隐藏零流量、选中的设备、**自定义设备名**等都会记住；同时写入浏览器 localStorage 和 Home Assistant 账号（`frontend/set_user_data`），HA 重启、刷新、换浏览器、清缓存都能恢复。
 - **数据永久保留**：基于 Home Assistant recorder 长期统计（statistics），不会被路由器重启或断电清零。
 - **自动合并随机 MAC**：手机开启随机 MAC 导致同一设备出现多个实体时，按名称自动合并（去掉尾部 `-2`/`_2` 等编号）。
 - **纯单文件前端**：一个 `network-traffic-card.js`，无构建、无外部 CDN、无 npm 依赖，Shadow DOM 隔离样式，自绘 SVG 图表。
@@ -78,7 +80,7 @@
 
 - **实时速率**：卡片直接读实体当前状态（`sensor.xxx_download_speed` / `upload_speed`），不查历史；集成每 2 秒轮询一次，实体一更新，页面数字立刻变。
 - **总流量/趋势/排行/月流量**：通过 WebSocket 调 `recorder/statistics_during_period` 查询长期统计。当天数据用 `period: '5minute', types: ['change']` 实时聚合（HA 的 `day`/`hour` 当前桶要到整点或跨天才更新，直接用会显示 0），历史数据用 `day` / `month`。
-- **设备在线状态/频段/信号/在线时长**：来自 `device_tracker` 实体属性与在线设备数传感器属性。
+- **设备在线状态/接入方式/频段/信号/在线时长**：来自 `device_tracker` 实体的 `access`（`wifi` / `wired`）、`band`、`signal_percent`、`ssid`、`online_seconds` 属性与在线设备数传感器属性。在线但不在路由器 Wi-Fi 客户端列表中的设备会判定为**有线以太网接入**。
 - **路由器状态**：来自 `sensor.xxx_online_devices` 的属性 `uptime`、`wan`、`wifi`。
 
 ## 效果截图
@@ -87,11 +89,13 @@
 | --- | --- |
 | ![趋势悬浮](docs/hover-trend.png) | ![月流量悬浮](docs/hover-month.png) |
 
-真实 Home Assistant 数据截图：
+真实 Home Assistant 数据：
 
-![真实 HA](docs/real-ha.png)
+| 总览（接入方式 / 双击提示） | 设备详情页（双击设备卡片进入） |
+| --- | --- |
+| ![真实 HA](docs/real-ha.png) | ![设备详情](docs/device-detail.png) |
 
-> 注：`preview-dashboard.png` 与上面两张悬浮图使用 `preview.html` 的内置模拟数据，仅用于视觉演示；`real-ha.png` 为真实环境。
+> 注：`preview-dashboard.png` 与上面两张悬浮图使用 `preview.html` 的内置模拟数据，仅用于视觉演示；`real-ha.png` 与 `device-detail.png` 为真实 Home Assistant 环境截图。
 
 ## 零部署预览（不需要 Home Assistant）
 
@@ -105,6 +109,8 @@ preview.html?dev=wu                 # 默认选中某设备
 preview.html?custom=30              # 自定义最近 30 天
 preview.html?mlo=1                  # 模拟 MLO 已开启（Wi-Fi 7 模式）
 ```
+
+预览页同样支持：单击设备选中趋势、**双击设备卡片进入设备详情**、点 ✎ 重命名、详情页内切换今日/本周/本月/今年/累计与曲线/柱状图。
 
 ## 完整部署步骤
 
@@ -139,16 +145,16 @@ HA 需要能通过 SSH/局域网访问小米路由器管理后台（`http://192.
 
 ### 第 3 步：应用本地集成补丁（重要）
 
-上游 v1.6.3 缺少一些本项目用到的只读数据（WAN 信息、Wi-Fi 加密方式、设备频段/信号/在线时长）且默认 10 秒轮询。本项目在 `integration_patch/` 提供了已改好的 5 个文件：
+上游 v1.6.3 缺少一些本项目用到的只读数据（WAN 信息、Wi-Fi 加密方式、设备接入方式/频段/信号/在线时长）且默认 10 秒轮询。本项目在 `integration_patch/` 提供了已改好的 5 个文件：
 
 ```text
 integration_patch/
-├── const.py           # 默认扫描间隔 10 → 2 秒；新增 2 个接口常量
-├── api.py             # 新增 get_wifi_clients / get_wan_info / get_wifi_detail_all；get_status 补 uptime/temperature；get_device_list 补 online_seconds/wifi_dev
-├── coordinator.py     # 缓存 extra 数据；Wi-Fi 信号 10 秒拉一次、WAN/Wi-Fi 详情 60 秒；设备速率始终取最新的 status
-├── device_tracker.py  # 增加 band / signal / signal_percent / ssid 属性；修复在线时长被写死为 1 秒的问题
-├── sensor.py          # 在线设备传感器增加 uptime / wan / wifi 属性（含加密方式与各频段设备数）
-└── miwifi_router_v1.6.3_local.patch   # 上述改动的统一 diff（313 行）
+├── const.py           # 默认扫描间隔 10 → 2 秒；新增 3 个只读接口常量
+├── api.py             # 新增 get_wifi_clients / get_wan_info / get_wifi_detail_all / get_hostap_mlo；get_status 补 uptime/temperature；get_device_list 补 online_seconds/wifi_dev
+├── coordinator.py     # 缓存 extra 数据；Wi-Fi 客户端/信号 5 秒拉一次（在线数变化时立刻刷新）、WAN/Wi-Fi 详情/MLO 60 秒；设备速率始终取最新的 status
+├── device_tracker.py  # 增加 access（wifi/wired）/ band / signal / signal_percent / ssid 属性；修复在线时长被写死为 1 秒的问题
+├── sensor.py          # 在线设备传感器增加 uptime / wan / wifi / mlo 属性（含加密方式与各频段设备数）
+└── miwifi_router_v1.6.3_local.patch   # 上述改动的统一 diff
 ```
 
 **最简单的做法（推荐）**：先备份，再用这 5 个文件直接覆盖：
@@ -281,8 +287,10 @@ const WAN = {
 
 另外两个可选美化项：
 
-- `FRIENDLY`：把设备 MAC 推导出的主机名映射成中文显示名（例如 `wu` → `电脑 wu`）。
+- `FRIENDLY`：把设备 MAC 推导出的主机名映射成中文显示名（例如 `wu` → `电脑 wu`）。现在也可以直接在卡片里点设备名旁的 ✎ 重命名，不需要改代码，改名会保存在你的 HA 账号里。
 - `ORDER`：设备明细的固定排序；不在列表里的新设备会自动排在后面。
+
+> 重命名只影响仪表盘显示（保存于账号级偏好 `aliases`，按设备稳定 key 记录，不受随机 MAC 变化影响），不会修改 HA 实体 ID，也不会影响历史统计。
 
 YAML 卡片参数（可选，都可在界面设置面板里覆盖）：
 
@@ -300,7 +308,7 @@ YAML 卡片参数（可选，都可在界面设置面板里覆盖）：
 | --- | --- | --- |
 | `/api/misystem/status` | WAN 实时速率、在线设备数、CPU/内存、每台设备实时速率、运行时长 | 2 秒 |
 | `/api/xqsystem/device_list` | 完整设备列表、IP、设备级累计流量、在线时长 | 30 秒（或在线数量变化时立即） |
-| `/api/xqnetwork/wifi_connect_devices` | Wi-Fi 客户端信号强度、所在频段 | 10 秒 |
+| `/api/xqnetwork/wifi_connect_devices` | Wi-Fi 客户端信号强度、所在频段；不在列表但在线的设备判定为有线接入 | 5 秒（在线数变化时立即刷新） |
 | `/api/xqnetwork/wan_info` | 外网连接类型、WAN IP、网关、DNS、IPv6 | 60 秒 |
 | `/api/xqnetwork/wifi_detail_all` | 双频 SSID、信道、协议、加密方式 | 60 秒 |
 | `/api/xqnetwork/get_hostap_mlo` | MLO（Wi-Fi 7 多链路）开关状态：`mlo_enable` / `mlo_support` | 60 秒 |
@@ -315,7 +323,7 @@ YAML 卡片参数（可选，都可在界面设置面板里覆盖）：
 5. **设备实时速率精度**：路由器返回的是设备级近实时速率，不同固件单位可能是 B/s 或 KB/s，集成里有单位换算；如果发现数值差 1000 倍，请检查上游集成版本与固件返回字段。
 6. **BE6500 是 Wi-Fi 7 路由器，但默认可能只跑 Wi-Fi 6 模式**：`/api/xqnetwork/wifi_detail_all` 每个频段只返回 `wifimode: "11ax"`、`ax: "1"`，单看这个字段会误判成 Wi-Fi 6。实际上 BE6500（RN02）支持 802.11be，真正的 Wi-Fi 7 开关是 MLO：`/api/xqnetwork/get_hostap_mlo` 返回 `{"mlo_enable": 0, "mlo_support": 1}` 表示硬件支持但未开启。在路由器后台「Wi-Fi 设置 → MLO 设置」开启（要求先开多频合一、关闭 Wi-Fi 5 兼容模式）后，Wi-Fi 7 才会生效；本项目只读地读取并展示这个状态，不会替你修改路由器设置。另外「Wi-Fi 6 模式」提示里提到的“多频合一/Wi-Fi 5 兼容模式”也会影响 MLO 开关是否可点，以后台页面提示为准。
 7. **信号强度不是 dBm**：`/api/xqnetwork/wifi_connect_devices` 返回的 `signal` 是 0~127 的质量刻度（越大越好，不是负数 dBm），卡片按 `signal / 127` 换算成百分比，只适合比较相对强弱，不能与手机上的 dBm 直接对照。
-8. **频段判断**：优先按信道判断（1~14 为 2.4G，≥36 为 5G）；信道为 0（自动）时用 `wl1/wifi0`=2.4G、`wl0/wifi1`=5G 兜底，避免把自动信道的 2.4G 误标成 5G。
+8. **频段 / 有线判断**：优先按信道判断（1~14 为 2.4G，≥36 为 5G）；信道为 0（自动）时用 `wl1/wifi0`=2.4G、`wl0/wifi1`=5G 兜底。`/api/xqnetwork/wifi_connect_devices` 只列出 Wi-Fi 客户端，因此**在线但不在该列表中的设备会被判定为有线以太网接入**（`access: wired`）；首次拉取成功前不会误判。
 
 ## 数据准确性、断电与重启
 
@@ -328,7 +336,7 @@ YAML 卡片参数（可选，都可在界面设置面板里覆盖）：
 ## 常见问题 FAQ
 
 **Q1：打开后卡片空白 / 还是旧界面？**
-强制刷新（Ctrl+F5 / Cmd+Shift+R）。如果刚更新过 JS，把 Lovelace 资源 URL 加上 `?v=11` 之类的版本号。检查浏览器控制台是否有 `Custom element doesn't exist: network-traffic-card`，如果有说明资源没注册成功或 URL 路径不对（应为 `/local/network-traffic-card.js`，对应 `/config/www/network-traffic-card.js`）。
+强制刷新（Ctrl+F5 / Cmd+Shift+R）。如果刚更新过 JS，把 Lovelace 资源 URL 加上 `?v=13` 之类的版本号（每次更新 +1）。检查浏览器控制台是否有 `Custom element doesn't exist: network-traffic-card`，如果有说明资源没注册成功或 URL 路径不对（应为 `/local/network-traffic-card.js`，对应 `/config/www/network-traffic-card.js`）。
 
 **Q2：历史曲线都是 0 或空的？**
 长期统计从你安装这套环境或开始采集的那天起才开始有数据；路由器本身不保存按日历史。等数据积累或者把时间范围切到「今日/本月」查看已有数据。标题下方会显示「数据起点 YYYY-MM-DD」。
@@ -346,13 +354,16 @@ YAML 卡片参数（可选，都可在界面设置面板里覆盖）：
 升级会覆盖 `integration_patch` 的 5 个文件，重新覆盖补丁并重启 HA 即可；`.storage` 里的 `scan_interval` 也可能被重置回默认，重新设为 2。
 
 **Q7：卡片偏好存在哪里？换浏览器会丢吗？**
-同时存 localStorage（key `ntc_prefs_v1`）和 HA 账号级 user_data（`frontend/set_user_data`，key `ntc_prefs_v1`，按时间戳新者优先），换浏览器/清缓存后用同一 HA 账号登录会从账号恢复。
+同时存 localStorage（key `ntc_prefs_v1`）和 HA 账号级 user_data（`frontend/set_user_data`，key `ntc_prefs_v1`，按时间戳新者优先），换浏览器/清缓存后用同一 HA 账号登录会从账号恢复。自定义设备名保存在同一份偏好的 `aliases` 字段里，同样跟随账号同步。
+
+**Q7.5：怎么进设备详情？手机上没有双击怎么办？**
+桌面端双击设备明细卡或实时在线卡片即可；单击仍然是选中该设备联动所有图表（做了延迟判定，不会把双击误当成两次单击）。手机端单击设备卡片选中后，顶部蓝色条会出现「设备详情 →」按钮，点它进入同一详情页；详情页左上角「← 返回总览」返回。详情页里今日/本周/本月/今年/累计 5 张汇总卡也可以直接点击切换下方图表范围。
 
 **Q8：安全吗？会把路由器密码传到前端吗？**
 不会。路由器登录和密码只存在于 HA 后端的 `miwifi_router` 集成配置中；前端 JS 只读 HA 的统计与实体状态。`.storage` 和本仓库都不包含任何密码，请勿把自己带密码的配置文件或截图发到公开仓库。
 
 **Q9：为什么面板里显示「Wi-Fi 6 模式」？我的 BE6500 不是 Wi-Fi 7 吗？**
-你的设备确实是 Wi-Fi 7 路由器（BE6500，硬件支持 802.11be，`mlo_support=1`）。但小米固件在每个频段的 `wifi_detail_all` 里固定上报 `wifimode=11ax`，只有在路由器后台开启 **MLO（多链路加速）** 后 Wi-Fi 7 才真正启用；当前 `get_hostap_mlo` 返回 `mlo_enable=0`，所以双频实际仍跑在 Wi-Fi 6，面板标成「Wi-Fi 6 模式」并附黄条说明，避免把它误认为“识别错成 Wi-Fi 6”。想启用 Wi-Fi 7：浏览器打开 `http://192.168.1.1` → Wi-Fi 设置 → 确认开启“多频合一”、关闭“Wi-Fi 5 兼容模式” → 打开“MLO 多链路加速”（会重启 Wi-Fi 模块，所有设备会短暂断连，SSID 可能合并）。开启后无需改卡片，最多 60 秒自动变成标签「Wi-Fi 7」+ 绿色提示。如果你不想改动路由器，保持现状也完全正常，面板的说明就是如实反映当前模式。
+你的设备确实是 Wi-Fi 7 路由器（BE6500，硬件支持 802.11be，`mlo_support=1`）。但小米固件在每个频段的 `wifi_detail_all` 里固定上报 `wifimode=11ax`，只有在路由器后台开启 **MLO（多链路加速）** 后 Wi-Fi 7 才真正启用。判断方式是看 `get_hostap_mlo` 返回的 `mlo_enable`：若是 `0`，双频实际仍跑在 Wi-Fi 6，面板标成「Wi-Fi 6 模式」并附黄条说明，避免把它误认为“识别错成 Wi-Fi 6”；开启后返回 `1`，面板自动显示「Wi-Fi 7」+ 绿色提示（本项目最终环境就是已开启 MLO 的状态）。想启用 Wi-Fi 7：浏览器打开 `http://192.168.1.1` → Wi-Fi 设置 → 确认开启“多频合一”、关闭“Wi-Fi 5 兼容模式” → 打开“MLO 多链路加速”（会重启 Wi-Fi 模块，所有设备会短暂断连，SSID 可能合并）。开启后无需改代码，最多 60 秒自动切换。
 
 **Q10：为什么内存温度等数值有时显示 `--`？**
 BE6500 固件 1.0.64 的 `temperature` 返回 0，HA 里显示 `unknown`，卡片就显示 `--`；CPU 负载为 0 时同理显示 0%，都属于路由器没有上报而不是采集失败。
@@ -363,7 +374,7 @@ BE6500 固件 1.0.64 的 `temperature` 返回 0，HA 里显示 `unknown`，卡�
 .
 ├── README.md                        # 本文件
 ├── LICENSE                          # MIT
-├── network-traffic-card.js          # 核心：Lovelace 自定义卡片（单文件，v1.5.0）
+├── network-traffic-card.js          # 核心：Lovelace 自定义卡片（单文件，v1.7.0）
 ├── network_traffic_dashboard.yaml   # 仪表盘原始配置（可直接粘贴）
 ├── preview.html                     # 无 HA 的本地预览页（模拟数据）
 ├── integration_patch/
@@ -374,7 +385,8 @@ BE6500 固件 1.0.64 的 `temperature` 返回 0，HA 里显示 `unknown`，卡�
     ├── preview-dashboard.png        # 全页预览截图
     ├── hover-trend.png              # 流量趋势悬浮提示
     ├── hover-month.png              # 近 12 个月柱状图悬浮提示
-    └── real-ha.png                  # 真实 HA 数据截图
+    ├── real-ha.png                  # 真实 HA 总览数据截图
+    └── device-detail.png            # 真实 HA 设备详情页截图
 ```
 
 ## 已知限制

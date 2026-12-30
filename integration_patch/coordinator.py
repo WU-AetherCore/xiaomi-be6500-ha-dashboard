@@ -55,7 +55,9 @@ class MiWiFiRouterData:
         # Merged device data from all sources
         self.devices: dict[str, dict[str, Any]] = {}
         # Extra read-only data (local patch): Wi-Fi clients / WAN / band details / MLO state
-        self.extra: dict[str, Any] = {"wifi_clients": {}, "wan": {}, "wifi": [], "mlo": {}}
+        # wifi_clients stays None until the first successful poll so entity attrs
+        # can tell "not fetched yet" apart from "online but wired".
+        self.extra: dict[str, Any] = {"wifi_clients": None, "wan": {}, "wifi": [], "mlo": {}}
         # Previous online count for change detection
         self._prev_online_count: int = -1
 
@@ -268,6 +270,8 @@ class MiWiFiCoordinator(DataUpdateCoordinator):
                     _LOGGER.debug(
                         "Online count changed, triggering immediate device list poll"
                     )
+                    # Also refresh Wi-Fi client list (band / wired detection) right away
+                    self._last_wifi_poll = 0
                 try:
                     self._data.device_list = await self._api.get_device_list()
                     self._last_device_poll = now
@@ -283,8 +287,8 @@ class MiWiFiCoordinator(DataUpdateCoordinator):
                 except (MiWiFiConnectionError, MiWiFiAuthError) as err:
                     _LOGGER.debug("Init info poll failed: %s", err)
 
-            # ---- Local patch: Wi-Fi client signal/band (10s, tiny) ----
-            if (now - self._last_wifi_poll) >= 10:
+            # ---- Local patch: Wi-Fi client signal/band (5s, tiny) ----
+            if (now - self._last_wifi_poll) >= 5:
                 try:
                     wc = await self._api.get_wifi_clients()
                     self._data.extra["wifi_clients"] = {

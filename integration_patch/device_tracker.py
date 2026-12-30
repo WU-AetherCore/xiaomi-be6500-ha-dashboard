@@ -277,31 +277,35 @@ class MiWiFiDeviceTracker(CoordinatorEntity[MiWiFiCoordinator], TrackerEntity):
         if "hostname" in self._dev_data and self._dev_data["hostname"]:
             attrs["hostname"] = self._dev_data["hostname"]
 
-        # Local patch: Wi-Fi band / signal / SSID (from wifi_connect_devices + wifi_detail_all)
+        # Local patch: access type (wired / wifi) + Wi-Fi band / signal / SSID
         try:
             extra = self.coordinator.router_data.extra or {}
-            client = (extra.get("wifi_clients") or {}).get(self._mac.upper())
+            clients = extra.get("wifi_clients")
+            client = (clients or {}).get(self._mac.upper()) if clients is not None else None
+            band = ""
             if client:
                 idx = int(client.get("wifi_index", 0) or 0)
                 if idx == 1:
-                    attrs["band"] = "2.4G"
+                    band = "2.4G"
                 elif idx == 2:
-                    attrs["band"] = "5G"
+                    band = "5G"
                 sig = int(client.get("signal", 0) or 0)
                 if sig:
                     attrs["signal"] = sig
                     attrs["signal_percent"] = min(100, int(round(sig / 127 * 100)))
-            band = attrs.get("band")
-            if not band:
+            elif self._is_connected and clients is not None:
+                # Online but not in the Wi-Fi client list → wired Ethernet
+                attrs["access"] = "wired"
+            if not band and attrs.get("access") != "wired":
                 # Fallback from device_list statistics.dev (wl0=5G, wl1=2.4G)
                 wdev = str(self._dev_data.get("wifi_dev", "") or "").lower()
                 if wdev == "wl1":
                     band = "2.4G"
                 elif wdev == "wl0":
                     band = "5G"
-                if band:
-                    attrs["band"] = band
             if band:
+                attrs["band"] = band
+                attrs["access"] = "wifi"
                 for b in (extra.get("wifi") or []):
                     if b.get("band") == band and b.get("ssid"):
                         attrs["ssid"] = b.get("ssid")

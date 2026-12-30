@@ -25,6 +25,7 @@ const DEV = [
   { key: 'lumi-acpartner-mcn02_miap28A8', label: 'lumi-acpartner-mcn02_miap28A8', ids: ['lumi_acpartner_mcn02_miap28a8', 'lumi_acpartner_mcn02_miap28a8_2', 'lumi_acpartner_mcn02_miap28a8_3', 'lumi_acpartner_mcn02_miap28a8_4'], w: 0.01, mac: 'E4:FE:43:44:28:A8', ip: '192.168.1.76', band: '2.4G', sig: 68, sec: 3387 },
   { key: 'cuco-plug-v3_mibtA536', label: 'cuco-plug-v3_mibtA536', ids: ['cuco_plug_v3_mibta536', 'cuco_plug_v3_mibta536_2', 'cuco_plug_v3_mibta536_3', 'cuco_plug_v3_mibta536_4'], w: 0.03, mac: '14:D8:81:76:A5:36', ip: '192.168.1.177', band: '2.4G', sig: 88, sec: 2573 },
   { key: '未知设备100', label: '未知设备100', ids: ['wei_zhi_she_bei_100', 'wei_zhi_she_bei_100_2', 'wei_zhi_she_bei_100_3', 'wei_zhi_she_bei_100_4'], w: 0.01, mac: '00:95:69:79:1C:E8', ip: '192.168.1.100', band: '2.4G', sig: 99, sec: 3390 },
+  { key: '2C:CF:67:36:67:D9', label: '2C:CF:67:36:67:D9', ids: ['lan_2c_cf_67_36_67_d9', 'lan_2c_cf_67_36_67_d9_2', 'lan_2c_cf_67_36_67_d9_3', 'lan_2c_cf_67_36_67_d9_4'], w: 0.15, mac: '2C:CF:67:36:67:D9', ip: '192.168.1.112', access: 'wired', sec: 1080 },
   { key: '小米17Pro-1', label: '小米17Pro-1', ids: ['xiao_mi_17pro_1', 'xiao_mi_17pro_1_2', 'xiao_mi_17pro_1_3', 'xiao_mi_17pro_1_4'], w: 0.9, mac: '12:C1:C6:C8:1F:C3', offline: true },
   { key: '小米17Pro-2', label: '小米17Pro-2', ids: ['xiao_mi_17pro_2', 'xiao_mi_17pro_2_2', 'xiao_mi_17pro_2_3', 'xiao_mi_17pro_2_4'], w: 0.8, mac: 'DE:E1:07:48:3F:BA', offline: true },
 ];
@@ -163,9 +164,9 @@ st(PREFIX + 'download_speed', lastRt(PREFIX + 'download_speed').toFixed(4), 'MB/
 st(PREFIX + 'upload_speed', lastRt(PREFIX + 'upload_speed').toFixed(4), 'MB/s', FN + '上传速率');
 st(PREFIX + 'download_total', (120 + sumAll(wanIds.tdl)).toFixed(2), 'GB', FN + '累计下载');
 st(PREFIX + 'upload_total', (30 + sumAll(wanIds.tul)).toFixed(2), 'GB', FN + '累计上传');
-st(PREFIX + 'online_devices', 8, 'devices', FN + '在线设备数');
+st(PREFIX + 'online_devices', 9, 'devices', FN + '在线设备数');
 Object.assign(states[PREFIX + 'online_devices'].attributes, {
-  state_class: 'measurement', total_devices: 10, offline_devices: 2, uptime: 3679,
+  state_class: 'measurement', total_devices: 10, offline_devices: 1, uptime: 3679,
   wan: { link: true, status: true, wan_type: 'dhcp', ip: '192.168.66.161', gateway: '192.168.66.1', dns: '192.168.66.1', uptime: 3595, ipv6: [], ipv6_up: true },
   wifi: [
     { ssid: 'WU', band: '2.4G', channel: 6, mode: '11ax', encryption: 'psk2', clients: 6 },
@@ -205,10 +206,11 @@ for (const d of allDevs) {
       max_upload_speed: online ? Math.round(d.w * 0.5e6) : 0,
       max_download_speed: online ? Math.round(d.w * 2e6) : 0,
       online_seconds: online ? (d.sec || 1200) : 0,
+      access: online ? (d.access || (d.band ? 'wifi' : '')) : undefined,
       band: online ? d.band : undefined,
-      signal: online ? Math.round((d.sig || 60) * 1.27) : undefined,
-      signal_percent: online ? (d.sig || 60) : undefined,
-      ssid: online ? (d.band === '5G' ? 'WU_5G' : 'WU') : undefined,
+      signal: online && d.sig ? Math.round(d.sig * 1.27) : undefined,
+      signal_percent: online && d.sig ? d.sig : undefined,
+      ssid: online && d.band ? (d.band === '5G' ? 'WU_5G' : 'WU') : undefined,
     },
   };
 }

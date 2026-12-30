@@ -4,7 +4,7 @@
  * 数据源：HA recorder 长期统计（statistics_during_period）
  */
 
-const VERSION = '1.5.0';
+const VERSION = '1.7.0';
 
 /* ------------------------------------------------------------------ */
 /* 常量                                                                */
@@ -85,6 +85,8 @@ const ICONS = {
   users: '<circle cx="9" cy="8" r="3"/><path d="M3 20a6 6 0 0 1 12 0"/><path d="M16 5a3 3 0 0 1 0 6M17 14a5 5 0 0 1 4 5"/>',
   globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
   wifi: '<path d="M2.5 9a15 15 0 0 1 19 0"/><path d="M5.5 12.5a10 10 0 0 1 13 0"/><path d="M8.5 16a5 5 0 0 1 7 0"/><circle cx="12" cy="19.2" r="1"/>',
+  lan: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 9h10M7 13h4M15 13h2"/>',
+  edit: '<path d="M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17v3z"/><path d="M13.5 6.5l3 3"/>',
 };
 
 /* ------------------------------------------------------------------ */
@@ -296,6 +298,7 @@ function trackerMap(hass) {
       maxDl: (Number(a.max_download_speed) || 0) / 1e6,
       maxUl: (Number(a.max_upload_speed) || 0) / 1e6,
       band: a.band || '',
+      access: a.access || '',
       signal: Number(a.signal) || 0,
       signalPct: Number(a.signal_percent) || (a.signal ? Math.min(100, Math.round(Number(a.signal) / 127 * 100)) : 0),
       ssid: a.ssid || '',
@@ -359,6 +362,25 @@ function wifiGen(mode, mloOn) {
   if (m.includes('ac')) return 'Wi-Fi 5';
   if (m.includes('11n') || m === 'n') return 'Wi-Fi 4';
   return mode ? String(mode) : '';
+}
+
+/* 接入方式：把集成给出的 access/band 统一成明确的展示文案 */
+function accessInfo(tr) {
+  if (!tr || !tr.online) return null;
+  if (tr.access === 'wired') return { key: 'wired', cls: 'bw', label: '有线', icon: 'lan', title: '有线以太网接入（网线）' };
+  if (tr.band === '5G') return { key: '5g', cls: 'b5', label: '5G Wi-Fi', title: '通过 5G 频段 Wi-Fi 接入' };
+  if (tr.band === '2.4G') return { key: '24g', cls: 'b24', label: '2.4G Wi-Fi', title: '通过 2.4G 频段 Wi-Fi 接入' };
+  if (tr.access === 'wifi') return { key: 'wifi', cls: 'b24', label: 'Wi-Fi', title: '通过 Wi-Fi 接入' };
+  return null;
+}
+function accessBadge(tr) {
+  const a = accessInfo(tr);
+  if (!a) return '';
+  return `<span class="band ${a.cls}" title="${a.title}">${a.icon ? icon(a.icon, 10) : ''}${a.label}</span>`;
+}
+function accessText(tr) {
+  const a = accessInfo(tr);
+  return a ? a.label : '--';
 }
 
 function wifiTag(w, mlo) {
@@ -427,10 +449,11 @@ function buildArea(o) {
   }
   svg += `<text class="axis-u" x="${padL - 8}" y="11" text-anchor="end">${unitLabel}</text>`;
 
-  // X 轴标签
+  // X 轴标签（按可用宽度自动减少，避免手机端重叠）
   const tickIdx = [];
-  if (n <= 8) { for (let i = 0; i < n; i++) tickIdx.push(i); }
-  else { for (let k = 0; k < 6; k++) tickIdx.push(Math.round(k * (n - 1) / 5)); }
+  const maxTicks = Math.max(2, Math.min(6, Math.floor(iw / 72)));
+  if (n <= maxTicks) { for (let i = 0; i < n; i++) tickIdx.push(i); }
+  else { for (let k = 0; k < maxTicks; k++) tickIdx.push(Math.round(k * (n - 1) / (maxTicks - 1))); }
   [...new Set(tickIdx)].forEach(i => {
     const anchor = n > 1 ? (i === 0 ? 'start' : (i === n - 1 ? 'end' : 'middle')) : 'middle';
     svg += `<text class="axis-t" x="${x(i).toFixed(1)}" y="${H - 8}" text-anchor="${anchor}">${o.labels[i]}</text>`;
@@ -517,7 +540,16 @@ function buildBars(o) {
   svg += `<text class="axis-u" x="${padL - 8}" y="11" text-anchor="end">${unitLabel}</text>`;
 
   const allZero = maxV <= 0;
-  const step = n <= 12 ? 1 : (n <= 24 ? 2 : Math.ceil(n / 12));
+  // 按可用宽度决定标签步长，宽屏可显示全部，手机端自动抽稀
+  const maxTicksB = Math.max(2, Math.floor(iw / 48));
+  const step = Math.max(1, Math.ceil(n / maxTicksB));
+  const tickIdx = [];
+  for (let i = 0; i < n; i += step) tickIdx.push(i);
+  if (tickIdx.length && tickIdx[tickIdx.length - 1] !== n - 1) {
+    if (n - 1 - tickIdx[tickIdx.length - 1] >= Math.ceil(step / 2)) tickIdx.push(n - 1);
+    else tickIdx[tickIdx.length - 1] = n - 1;
+  }
+  const tickSet = new Set(tickIdx);
 
   for (let i = 0; i < n; i++) {
     const cx = padL + gw * (i + 0.5);
@@ -533,7 +565,7 @@ function buildBars(o) {
         svg += `<path d="M${bx.toFixed(1)},${baseY} L${bx.toFixed(1)},${(by + r).toFixed(1)} Q${bx.toFixed(1)},${by.toFixed(1)} ${(bx + r).toFixed(1)},${by.toFixed(1)} L${(bx + bw - r).toFixed(1)},${by.toFixed(1)} Q${(bx + bw).toFixed(1)},${by.toFixed(1)} ${(bx + bw).toFixed(1)},${(by + r).toFixed(1)} L${(bx + bw).toFixed(1)},${baseY} Z" fill="${s.color}"/>`;
       });
     }
-    if (i % step === 0 || i === n - 1) {
+    if (tickSet.has(i)) {
       const anchor = i === 0 ? 'start' : (i === n - 1 ? 'end' : 'middle');
       const tx = i === 0 ? padL : (i === n - 1 ? W - padR : cx);
       svg += `<text class="axis-t" x="${tx.toFixed(1)}" y="${H - 8}" text-anchor="${anchor}">${o.labels[i]}</text>`;
@@ -582,6 +614,14 @@ class NetworkTrafficCard extends HTMLElement {
     this._settings = { chart: 'area', rankLimit: 'all', hideZero: false, showRt: true, showOnline: true };
     this._settingsOpen = false;
     this._setMsg = '';
+    this._aliases = {};
+    this._renameKey = null;
+    this._renameVal = '';
+    this._renameMsg = '';
+    this._detailKey = null;
+    this._detailRange = 'today';
+    this._detailChart = 'area';
+    this._detail = null;
     this._rankMode = 'dl';
     this._selected = null;
     this._pref = { ts: 0 };
@@ -607,7 +647,9 @@ class NetworkTrafficCard extends HTMLElement {
     };
     this._onKey = (e) => {
       if (e.key !== 'Escape') return;
-      if (this._settingsOpen) { this._settingsOpen = false; this._setMsg = ''; this._render(); }
+      if (this._renameKey) { this._renameKey = null; this._renameMsg = ''; this._render(); }
+      else if (this._settingsOpen) { this._settingsOpen = false; this._setMsg = ''; this._render(); }
+      else if (this._detailKey) { this._detailKey = null; this._detail = null; this._render(); }
       else if (this._selected) { this._selected = null; this._render(); }
     };
   }
@@ -669,7 +711,18 @@ class NetworkTrafficCard extends HTMLElement {
       if (typeof st.showOnline === 'boolean') { this._settings.showOnline = st.showOnline; any = true; }
     }
     if (p.rankMode === 'dl' || p.rankMode === 'ul') { this._rankMode = p.rankMode; any = true; }
+    if (p.detailChart === 'area' || p.detailChart === 'bar') { this._detailChart = p.detailChart; any = true; }
     if (typeof p.selected === 'string') { this._selected = p.selected || null; any = true; }
+    if (p.aliases && typeof p.aliases === 'object') {
+      const al = {};
+      for (const [k, v] of Object.entries(p.aliases)) {
+        if (typeof k !== 'string' || typeof v !== 'string') continue;
+        const name = v.trim().slice(0, 24);
+        if (k && name) al[k] = name;
+      }
+      this._aliases = al;
+      any = true;
+    }
     if (any) this._hasPref = true;
     return any;
   }
@@ -688,8 +741,23 @@ class NetworkTrafficCard extends HTMLElement {
         showOnline: this._settings.showOnline !== false,
       },
       rankMode: this._rankMode,
+      detailChart: this._detailChart,
       selected: this._selected || '',
+      aliases: { ...this._aliases },
     };
+  }
+
+  // 把自定义设备名应用到当前设备列表（卡片、在线面板、排行、趋势、导出都读 d.name）
+  _applyAliases() {
+    for (const d of (this._devices || [])) {
+      const alias = this._aliases[d.key];
+      const base = FRIENDLY[d.key] || d.key;
+      d.baseName = base;
+      d.customName = alias || '';
+      d.name = alias || base;
+      d.icon = pickIcon(d.key, d.name);
+      d.color = PALETTE[(d.idx || 0) % PALETTE.length];
+    }
   }
 
   _savePrefs() {
@@ -727,6 +795,7 @@ class NetworkTrafficCard extends HTMLElement {
           this._pref = { ts: sv.ts };
           try { localStorage.setItem(PREF_KEY, JSON.stringify(sv)); } catch (e) { /* ignore */ }
           if (this._selected && this._devices && !this._devices.some(d => d.key === this._selected)) this._selected = null;
+          this._applyAliases();
           this._render();
         } else if (localTs > sv.ts || (!localTs && this._hasPref)) {
           // 本地更新（或从 v1.2 旧版偏好迁移：无 ts）→ 推送服务端
@@ -768,7 +837,9 @@ class NetworkTrafficCard extends HTMLElement {
     else if (tsig !== this._tsig) { this._tsig = tsig; if (this._view) this._render(); }
     if (changed) {
       this._devices = devs;
+      this._applyAliases();
       if (this._selected && !devs.some(d => d.key === this._selected)) this._selected = null;
+      if (this._detailKey && !devs.some(d => d.key === this._detailKey)) { this._detailKey = null; this._detail = null; }
       this._render();
     }
     if (!this._view) { this._render(); }
@@ -926,6 +997,25 @@ class NetworkTrafficCard extends HTMLElement {
     return mk('全部', '全部', '按月', 'month', start, nowMs + 1);
   }
 
+  // 设备详情页自己的时间范围：今日 / 本周 / 本月 / 今年 / 累计
+  _detailRng(key) {
+    const now = new Date();
+    const nowMs = now.getTime();
+    const today0 = dayStart(nowMs);
+    const mk = (label, sub, bucket, startMs, endMs) => ({
+      key: 'detail_' + key, label, kpi: label, sub, bucket, startMs, endMs,
+      rangeText: rangeText(startMs, endMs),
+    });
+    if (key === 'week') {
+      const day = (now.getDay() + 6) % 7;
+      return mk('本周', '按天', 'day', today0 - day * 864e5, nowMs + 1);
+    }
+    if (key === 'month') return mk('本月', '按天', 'day', monthStart(nowMs), nowMs + 1);
+    if (key === 'year') return mk('今年', '按月', 'month', new Date(now.getFullYear(), 0, 1).getTime(), nowMs + 1);
+    if (key === 'all') return mk('累计', '按月', 'month', monthStart(this._earliest || today0), nowMs + 1);
+    return mk('今日', '按小时', 'hour', today0, nowMs + 1);
+  }
+
   _sum(kind, id, s, e) {
     const m = this._idx && this._idx[kind] && this._idx[kind].get(id);
     if (!m) return 0;
@@ -1051,7 +1141,7 @@ class NetworkTrafficCard extends HTMLElement {
     const track = {};
     let onlineCount = 0;
     for (const d of (this._devices || [])) {
-      let known = false, online = false, ip = '', dl = 0, ul = 0, onlineSec = 0, band = '', sigPct = 0, hasSig = false, ssid = '', maxDl = 0, maxUl = 0;
+      let known = false, online = false, ip = '', dl = 0, ul = 0, onlineSec = 0, band = '', access = '', wired = false, sigPct = 0, hasSig = false, ssid = '', maxDl = 0, maxUl = 0;
       for (const m of (d.members || [])) {
         const t = m.mac ? tm[m.mac] : null;
         if (!t) continue;
@@ -1063,12 +1153,22 @@ class NetworkTrafficCard extends HTMLElement {
         if (t.onlineSec > onlineSec) onlineSec = t.onlineSec;
         if (t.signalPct > sigPct) { sigPct = t.signalPct; hasSig = true; }
         if (t.band && (!band || t.band === '5G')) band = t.band;
+        if (t.access === 'wired') wired = true;
         if (!ssid && t.ssid) ssid = t.ssid;
         if (t.maxDl > maxDl) maxDl = t.maxDl;
         if (t.maxUl > maxUl) maxUl = t.maxUl;
       }
       if (online) onlineCount++;
-      track[d.key] = { known, online, ip, dl, ul, onlineSec, band, sigPct, hasSig, ssid, maxDl, maxUl };
+      // 接入方式优先级：有 Wi-Fi 频段 → Wi-Fi；否则在线且集成标记 wired → 有线
+      access = band ? 'wifi' : (wired ? 'wired' : '');
+      track[d.key] = { known, online, ip, dl, ul, onlineSec, band, access, sigPct, hasSig, ssid, maxDl, maxUl };
+    }
+    let wifiOnline = 0, wiredOnline = 0;
+    for (const d of (this._devices || [])) {
+      const tr = track[d.key];
+      if (!tr || !tr.online) continue;
+      if (tr.access === 'wired') wiredOnline++;
+      else if (tr.access === 'wifi') wifiOnline++;
     }
     const onlineList = (this._devices || []).filter(d => track[d.key] && track[d.key].known)
       .map(d => ({ dev: d, tr: track[d.key] }))
@@ -1182,10 +1282,42 @@ class NetworkTrafficCard extends HTMLElement {
     const subDl = subFor(shown.totalDl, prevDl);
     const subUl = subFor(shown.totalUl, prevUl);
 
+    // 设备详情（双击设备卡片进入）
+    this._detail = null;
+    const detailDev = this._detailKey ? (this._devices || []).find(d => d.key === this._detailKey) : null;
+    if (detailDev) {
+      const validKeys = ['today', 'week', 'month', 'year', 'all'];
+      const rk = validKeys.includes(this._detailRange) ? this._detailRange : 'today';
+      this._detailRange = rk;
+      const rngD = this._detailRng(rk);
+      const trD = this._trendData(rngD, detailDev);
+      const sumFor = (r) => {
+        const t = this._trendData(r, detailDev);
+        return { dl: t.totalDl, ul: t.totalUl, total: t.totalDl + t.totalUl, rangeText: r.rangeText, label: r.label };
+      };
+      const todayD = sumFor(this._detailRng('today'));
+      const weekR = this._detailRng('week'), monthR = this._detailRng('month');
+      const weekDl = todayD.dl + this._sum('daily', detailDev.dl_total, weekR.startMs, today0);
+      const weekUl = todayD.ul + this._sum('daily', detailDev.ul_total, weekR.startMs, today0);
+      const monthDl = todayD.dl + this._sum('daily', detailDev.dl_total, monthR.startMs, today0);
+      const monthUl = todayD.ul + this._sum('daily', detailDev.ul_total, monthR.startMs, today0);
+      const weekD = { dl: weekDl, ul: weekUl, total: weekDl + weekUl, rangeText: weekR.rangeText, label: '本周' };
+      const monthD = { dl: monthDl, ul: monthUl, total: monthDl + monthUl, rangeText: monthR.rangeText, label: '本月' };
+      const yearD = sumFor(this._detailRng('year'));
+      const allD = sumFor(this._detailRng('all'));
+      const m12s = new Date(now.getFullYear(), now.getMonth() - 11, 1).getTime();
+      const m12r = { key: 'detail_12m', label: '近 12 个月', sub: '按月', bucket: 'month', startMs: m12s, endMs: nowMs + 1, rangeText: rangeText(m12s, nowMs + 1) };
+      this._detail = {
+        dev: detailDev, tr: trD, rng: rngD, track: track[detailDev.key] || null,
+        sums: { today: todayD, week: weekD, month: monthD, year: yearD, all: allD },
+        months: this._trendData(m12r, detailDev),
+      };
+    }
+
     this._view = {
       range: rng, settings: stg, sel, trend, shown, devTrend, devStats, allStats, rank, rankMax, netTotal,
       hiddenCount: allStats.length - devStats.length,
-      track, onlineList, onlineCount, router,
+      track, onlineList, onlineCount, wifiOnline, wiredOnline, router,
       year: { labels: mLabels, dl: mDl, ul: mUl },
       rt: { labels: rtLabels, dl: rtDl, ul: rtUl },
       kpi: {
@@ -1213,6 +1345,7 @@ class NetworkTrafficCard extends HTMLElement {
   }
 
   _html() {
+    if (this._detail) return this._detailHtml();
     const v = this._view, R = v.range, k = v.kpi, sel = v.sel, s = v.settings;
     const dp = fmtBytesParts(k.dl), up = fmtBytesParts(k.ul);
     const nonQuick = !QUICK.includes(this._rangeKey);
@@ -1275,6 +1408,7 @@ class NetworkTrafficCard extends HTMLElement {
         <div class="dev-hd">
           <span class="dev-ic" style="background:${this._hexA(d.color, .16)};color:${d.color}">${icon(d.icon, 16)}</span>
           <span class="dev-name">${this._esc(d.name)}</span>
+          <button class="ren-btn" data-rename="${this._esc(d.key)}" title="重命名设备" aria-label="重命名设备">${icon('edit', 12)}</button>
           ${tr && tr.known ? `<span class="on-dot ${online ? '' : 'off'}" title="${online ? '在线' : '离线'}"></span>` : ''}
         </div>
         <div class="dev-total">${fmtBytes(st.total)}</div>
@@ -1289,7 +1423,7 @@ class NetworkTrafficCard extends HTMLElement {
         <div class="dev-live">
           <span class="dv dl">↓ <b data-live="d${d.idx}_dl">--</b></span>
           <span class="dv ul">↑ <b data-live="d${d.idx}_ul">--</b></span>
-          ${online && tr.band ? `<span class="band ${tr.band === '5G' ? 'b5' : 'b24'}">${tr.band}</span>` : ''}
+          ${online ? accessBadge(tr) : ''}
         </div>
         ${tr && tr.known ? `<div class="dev-meta">${online
           ? `<span>${this._esc(tr.ip || '在线')}</span>${tr.hasSig ? `<span class="on-sig">${sigBars(tr.sigPct, 11)}<em>${tr.sigPct}%</em></span>` : ''}${tr.onlineSec ? `<span>在线 ${this._esc(fmtDurShort(tr.onlineSec))}</span>` : ''}`
@@ -1302,6 +1436,7 @@ class NetworkTrafficCard extends HTMLElement {
       <span>正在查看 <b>${this._esc(sel.name)}</b> 的流量</span>
       ${mergeNote ? `<span class="selbar-range">${mergeNote}</span>` : ''}
       <span class="selbar-range">${this._esc(R.label)} · ${this._esc(R.rangeText)}</span>
+      <button class="back dt-open" data-detail-open="${this._esc(sel.key)}">设备详情 →</button>
       <button class="back" data-act="back">← 返回全网总览</button>
     </div>` : '';
 
@@ -1317,11 +1452,12 @@ class NetworkTrafficCard extends HTMLElement {
           <span class="on-dot ${on ? '' : 'off'}"></span>
           <span class="on-ic" style="background:${this._hexA(d.color, .16)};color:${d.color}">${icon(d.icon, 14)}</span>
           <span class="on-name">${this._esc(d.name)}</span>
-          ${on && tr.band ? `<span class="band ${tr.band === '5G' ? 'b5' : 'b24'}">${tr.band}</span>` : ''}
+          <button class="ren-btn" data-rename="${this._esc(d.key)}" title="重命名设备" aria-label="重命名设备">${icon('edit', 12)}</button>
         </div>
         ${on ? `<div class="on-speed">
           <span class="dv dl">↓ <b data-live="tk${d.idx}_dl">--</b></span>
           <span class="dv ul">↑ <b data-live="tk${d.idx}_ul">--</b></span>
+          ${accessBadge(tr)}
         </div>
         <div class="on-meta">
           <span class="on-ip">${this._esc(tr.ip || '已连接')}${tr.onlineSec ? ' · 在线 ' + this._esc(fmtDurShort(tr.onlineSec)) : ''}</span>
@@ -1335,7 +1471,7 @@ class NetworkTrafficCard extends HTMLElement {
         <div class="panel-hd">
           <div>
             <h2>实时在线设备 <span class="on-badge"><i></i>${v.onlineCount} 台在线${v.onlineList.length - v.onlineCount ? ` · ${v.onlineList.length - v.onlineCount} 台离线` : ''}</span></h2>
-            <p class="panel-sub">路由器实时状态：在线 / 当前速率 / 频段 / 信号强度 · 点击查看该设备流量</p>
+            <p class="panel-sub">接入方式：Wi-Fi ${v.wifiOnline} 台（5G / 2.4G）· 有线 ${v.wiredOnline} 台${v.wifiOnline + v.wiredOnline < v.onlineCount ? ` · 未知 ${v.onlineCount - v.wifiOnline - v.wiredOnline} 台` : ''} · 单击联动趋势 · 双击查看设备详情</p>
           </div>
           <div class="legend"><span><i style="background:#34d399"></i>在线</span><span><i style="background:#64748b"></i>离线</span></div>
         </div>
@@ -1442,6 +1578,9 @@ class NetworkTrafficCard extends HTMLElement {
         </div>
       </div>` : '';
 
+    // ---- 设备重命名弹窗 ----
+    const renamePop = this._renamePopHtml();
+
     return `<div class="nt">
       <header class="hd">
         <div class="hd-l">
@@ -1523,7 +1662,7 @@ class NetworkTrafficCard extends HTMLElement {
         <div class="panel-hd">
           <div>
             <h2>设备明细</h2>
-            <p class="panel-sub">共 ${v.devStats.length} 台设备${v.hiddenCount ? `（已隐藏 ${v.hiddenCount} 台零流量）` : ''} · 数值为${this._esc(R.label)}流量 · 点击查看趋势</p>
+            <p class="panel-sub">共 ${v.devStats.length} 台设备${v.hiddenCount ? `（已隐藏 ${v.hiddenCount} 台零流量）` : ''} · 数值为${this._esc(R.label)}流量 · 单击查看趋势 · 双击查看设备详情 · 点 ✎ 可重命名</p>
           </div>
         </div>
         <div class="dev-grid">${devCards || '<div class="empty-box">暂无设备数据</div>'}</div>
@@ -1532,6 +1671,122 @@ class NetworkTrafficCard extends HTMLElement {
       ${routerPanel}
 
       ${setPop}
+      ${renamePop}
+    </div>`;
+  }
+
+  _renamePopHtml() {
+    const renDev = this._renameKey ? (this._devices || []).find(d => d.key === this._renameKey) : null;
+    if (!renDev) return '';
+    const renMacs = (renDev.members || []).map(m => m.mac).filter(Boolean).join(' / ');
+    return `
+      <div class="rn-mask" data-act="close-rename">
+        <div class="rn-pop" role="dialog" aria-modal="true" aria-label="重命名设备">
+          <div class="set-hd"><h3>重命名设备</h3><button class="x" data-act="close-rename" title="关闭">✕</button></div>
+          <div class="rn-info">
+            <div><span>路由器识别名</span><b>${this._esc(renDev.baseName || FRIENDLY[renDev.key] || renDev.key)}</b></div>
+            ${renMacs ? `<div><span>MAC 地址</span><b class="mono">${this._esc(renMacs)}</b></div>` : ''}
+          </div>
+          <div class="set-label" style="margin-top:12px">自定义名称（留空 = 使用默认名称）</div>
+          <input class="rn-input" type="text" data-rename-input maxlength="24" placeholder="${this._esc(renDev.baseName || renDev.key)}" value="${this._esc(this._renameVal || '')}" autocomplete="off" spellcheck="false">
+          ${this._renameMsg ? `<div class="set-err">${this._esc(this._renameMsg)}</div>` : ''}
+          <div class="rn-hint">改名后设备卡片、实时在线、设备排行、趋势图标题、设备详情与 CSV 导出会统一使用新名称；并同步到你的 Home Assistant 账号，换浏览器或手机打开也会保持一致。只影响本仪表盘显示，不会改动 HA 里的实体 ID。</div>
+          <div class="set-ft">
+            <button class="btn" data-act="reset-rename">恢复默认</button>
+            <div class="rn-ft-r">
+              <button class="btn" data-act="close-rename">取消</button>
+              <button class="btn-primary" data-act="save-rename">保存</button>
+            </div>
+          </div>
+        </div>
+      </div>`;
+  }
+
+  _detailHtml() {
+    const D = this._detail;
+    if (!D) return '';
+    const d = D.dev, tr = D.track || {}, s = D.sums, rng = D.rng;
+    const online = !!(tr.known && tr.online);
+    const dc = this._detailChart === 'bar' ? 'bar' : 'area';
+    const macs = (d.members || []).map(m => m.mac).filter(Boolean).join(' / ') || d.mac || '--';
+    const kpis = [
+      ['today', '今日', s.today], ['week', '本周', s.week], ['month', '本月', s.month],
+      ['year', '今年', s.year], ['all', '累计', s.all],
+    ].map(([k, label, v]) => {
+      const dlP = v.total > 0 ? (v.dl / v.total * 100) : 0;
+      return `<button class="dt-kpi ${this._detailRange === k ? 'on' : ''}" data-detail-range="${k}" title="查看${label}流量曲线">
+        <span class="dt-kpi-h"><i style="background:${k === 'all' ? C.orange : C.dl}"></i>${label}</span>
+        <b class="dt-kpi-v">${fmtBytes(v.total)}</b>
+        <span class="dt-kpi-s"><em class="dl">↓ ${fmtBytes(v.dl)}</em><em class="ul">↑ ${fmtBytes(v.ul)}</em></span>
+        <span class="dt-kpi-bar"><i style="width:${dlP.toFixed(1)}%;background:${C.dl}"></i><i style="width:${(100 - dlP).toFixed(1)}%;background:${C.ul}"></i></span>
+      </button>`;
+    }).join('');
+    const infoRows = [
+      ['在线状态', online ? `<span class="dt-on"><i></i>在线</span>` : `<span class="dt-on off"><i></i>离线</span>`],
+      ['接入方式', online ? `${accessBadge(tr) || '<span class="dt-muted">--</span>'}${tr.ssid ? `<span class="dt-ssid">${this._esc(tr.ssid)}</span>` : ''}` : `<span class="dt-muted">离线（无当前接入）</span>`],
+      ['IP 地址', `<span class="mono">${this._esc((online && tr.ip) || '--')}</span>`],
+      ['MAC 地址', `<span class="mono">${this._esc(macs)}</span>`],
+      ['信号强度', online && tr.hasSig ? `<span class="dt-sig">${sigBars(tr.sigPct, 13)}<em>${tr.sigPct}%</em></span>` : `<span class="dt-muted">--</span>`],
+      ['在线时长', online && tr.onlineSec ? this._esc(fmtDur(tr.onlineSec)) : `<span class="dt-muted">--</span>`],
+      ['数据起点', `<span class="mono">${this._earliestDay ? this._esc(toInputDate(this._earliestDay)) : '--'}</span>`],
+    ].map(([k, v]) => `<div class="dt-kv"><span>${k}</span><b>${v}</b></div>`).join('');
+    return `<div class="nt dt-view">
+      <div class="dt-top">
+        <button class="back dt-back" data-act="detail-back">← 返回总览</button>
+        <span class="dt-crumb">设备详情</span>
+      </div>
+      <div class="dt-hero">
+        <div class="dt-id">
+          <span class="dt-ic" style="background:${this._hexA(d.color, .16)};color:${d.color}">${icon(d.icon, 26)}</span>
+          <div class="dt-id-txt">
+            <h1>${this._esc(d.name)}<button class="ren-btn dt-ren" data-rename="${this._esc(d.key)}" title="重命名设备" aria-label="重命名设备">${icon('edit', 14)}</button></h1>
+            <p class="dt-sub">
+              ${online ? `<span class="dt-on"><i></i>在线</span>` : `<span class="dt-on off"><i></i>离线</span>`}
+              ${online ? accessBadge(tr) : ''}
+              ${online && tr.ip ? `<span>IP ${this._esc(tr.ip)}</span>` : ''}
+              ${online && tr.ssid ? `<span>SSID ${this._esc(tr.ssid)}</span>` : ''}
+              ${online && tr.onlineSec ? `<span>在线 ${this._esc(fmtDurShort(tr.onlineSec))}</span>` : ''}
+            </p>
+          </div>
+        </div>
+        <div class="dt-live">
+          <div class="dt-lv dl"><span>当前下载</span><b><span data-live="d${d.idx}_dl">--</span></b></div>
+          <div class="dt-lv ul"><span>当前上传</span><b><span data-live="d${d.idx}_ul">--</span></b></div>
+        </div>
+      </div>
+      <div class="dt-kpis">${kpis}</div>
+      <section class="panel dt-main">
+        <div class="panel-hd">
+          <div>
+            <h2>${this._esc(d.name)} · ${this._esc(rng.label)}流量</h2>
+            <p class="panel-sub">${this._esc(rng.sub)} · ${this._esc(rng.rangeText)} · 下载 / 上传</p>
+          </div>
+          <div class="dt-tools">
+            <div class="seg small">
+              <button data-detail-chart="area" class="${dc === 'area' ? 'on' : ''}">曲线图</button>
+              <button data-detail-chart="bar" class="${dc === 'bar' ? 'on' : ''}">柱状图</button>
+            </div>
+            <div class="legend"><span><i style="background:${C.dl}"></i>下载</span><span><i style="background:${C.ul}"></i>上传</span></div>
+          </div>
+        </div>
+        <div class="chart-wrap" data-chart="detail" data-id="detail"></div>
+      </section>
+      <section class="row-two dt-row">
+        <div class="panel">
+          <div class="panel-hd">
+            <div><h2>近 12 个月流量</h2><p class="panel-sub">每月下载 / 上传 · ${this._esc(d.name)}</p></div>
+            <div class="legend"><span><i style="background:${C.dl}"></i>下载</span><span><i style="background:${C.ul}"></i>上传</span></div>
+          </div>
+          <div class="chart-wrap" data-chart="detail-year" data-id="detail-year"></div>
+        </div>
+        <div class="panel">
+          <div class="panel-hd">
+            <div><h2>设备信息</h2><p class="panel-sub">当前连接状态与统计信息</p></div>
+          </div>
+          <div class="dt-info">${infoRows}</div>
+        </div>
+      </section>
+      ${this._renamePopHtml()}
     </div>`;
   }
 
@@ -1547,6 +1802,7 @@ class NetworkTrafficCard extends HTMLElement {
   /* ---------------- 图表绘制 ---------------- */
 
   _drawCharts() {
+    if (this._detail) { this._drawDetailCharts(); return; }
     const sr = this.shadowRoot;
     const v = this._view;
     if (!sr || !v) return;
@@ -1591,6 +1847,45 @@ class NetworkTrafficCard extends HTMLElement {
           unitLabel: 'MB/s',
           fmt: (x) => fmtSpeed(x),
           padL: 50,
+        });
+      }
+      if (!res) return;
+      wrap.innerHTML = res.svg + `<div class="tip"></div>`;
+      this._charts[wrap.dataset.id] = res.meta;
+    });
+    this._bindHover();
+  }
+
+  _drawDetailCharts() {
+    const sr = this.shadowRoot;
+    const D = this._detail;
+    if (!sr || !D) return;
+    this._charts = {};
+    sr.querySelectorAll('.chart-wrap').forEach(wrap => {
+      const kind = wrap.dataset.chart;
+      const W = Math.max(280, Math.floor(wrap.clientWidth || 600));
+      const H = Math.max(kind === 'detail' ? 320 : 220, Math.floor(wrap.clientHeight || 0));
+      let res;
+      if (kind === 'detail') {
+        const o = {
+          id: 'detail', width: W, height: H,
+          labels: D.tr.labels,
+          series: [
+            { name: '下载', color: C.dl, values: D.tr.dl },
+            { name: '上传', color: C.ul, values: D.tr.ul },
+          ],
+          emptyText: '该设备该时段暂无流量数据',
+        };
+        res = (this._detailChart === 'bar') ? buildBars(o) : buildArea(o);
+      } else if (kind === 'detail-year') {
+        res = buildBars({
+          id: 'detail-year', width: W, height: H,
+          labels: D.months.labels,
+          series: [
+            { name: '下载', color: C.dl, values: D.months.dl },
+            { name: '上传', color: C.ul, values: D.months.ul },
+          ],
+          emptyText: '暂无历史月流量数据',
         });
       }
       if (!res) return;
@@ -1661,8 +1956,58 @@ class NetworkTrafficCard extends HTMLElement {
       b.onclick = () => { this._rankMode = b.dataset.rank; this._savePrefs(); this._render(); };
     });
     sr.querySelectorAll('[data-dev]').forEach(el => {
-      el.onclick = () => this._selectDevice(el.dataset.dev);
+      const canDetail = el.classList.contains('dev') || el.classList.contains('on-card');
+      if (!canDetail) { el.onclick = () => this._selectDevice(el.dataset.dev); return; }
+      el.onclick = (e) => {
+        if (e.target && e.target.closest && e.target.closest('[data-rename]')) return;
+        if (el._ntTimer) clearTimeout(el._ntTimer);
+        el._ntTimer = setTimeout(() => { el._ntTimer = null; this._selectDevice(el.dataset.dev); }, 220);
+      };
+      el.ondblclick = (e) => {
+        if (e.target && e.target.closest && e.target.closest('[data-rename]')) return;
+        if (el._ntTimer) { clearTimeout(el._ntTimer); el._ntTimer = null; }
+        e.preventDefault();
+        this._openDetail(el.dataset.dev);
+      };
     });
+    sr.querySelectorAll('[data-detail-open]').forEach(b => {
+      b.onclick = (e) => { e.stopPropagation(); this._openDetail(b.dataset.detailOpen); };
+    });
+    if (this._detail) {
+      const dback = sr.querySelector('[data-act="detail-back"]');
+      if (dback) dback.onclick = () => this._closeDetail();
+      sr.querySelectorAll('[data-detail-range]').forEach(b => {
+        b.onclick = () => { this._detailRange = b.dataset.detailRange; this._render(); };
+      });
+      sr.querySelectorAll('[data-detail-chart]').forEach(b => {
+        b.onclick = () => {
+          this._detailChart = b.dataset.detailChart === 'bar' ? 'bar' : 'area';
+          this._savePrefs();
+          this._render();
+        };
+      });
+    }
+    sr.querySelectorAll('[data-rename]').forEach(b => {
+      b.onclick = (e) => { e.stopPropagation(); this._openRename(b.dataset.rename); };
+    });
+    sr.querySelectorAll('[data-act="close-rename"]').forEach(b => {
+      b.onclick = (e) => {
+        if (b.classList.contains('rn-mask') && e.target !== b) return;
+        this._renameKey = null; this._renameMsg = '';
+        this._render();
+      };
+    });
+    const rinp = sr.querySelector('[data-rename-input]');
+    if (rinp) {
+      rinp.oninput = () => { this._renameVal = rinp.value; if (this._renameMsg) this._renameMsg = ''; };
+      rinp.onkeydown = (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); this._commitRename(false); }
+      };
+    }
+    const rsave = sr.querySelector('[data-act="save-rename"]');
+    if (rsave) rsave.onclick = () => this._commitRename(false);
+    const rreset = sr.querySelector('[data-act="reset-rename"]');
+    if (rreset) rreset.onclick = () => this._commitRename(true);
     sr.querySelectorAll('[data-act="back"]').forEach(b => {
       b.onclick = () => { this._selected = null; this._savePrefs(); this._render(); };
     });
@@ -1711,11 +2056,79 @@ class NetworkTrafficCard extends HTMLElement {
       this._custom = { start: '', end: '' };
       this._settings = { chart: 'area', rankLimit: 'all', hideZero: false, showRt: true, showOnline: true };
       this._rankMode = 'dl';
+      this._detailChart = 'area';
+      this._detailKey = null;
+      this._detailRange = 'today';
       this._selected = null;
+      this._aliases = {};
+      this._renameKey = null;
+      this._renameVal = '';
+      this._renameMsg = '';
       this._setMsg = '';
+      this._applyAliases();
       this._savePrefs();
       this._render();
     };
+  }
+
+  _openRename(key) {
+    const d = (this._devices || []).find(x => x.key === key);
+    if (!d) return;
+    this._settingsOpen = false;
+    this._setMsg = '';
+    this._renameKey = key;
+    this._renameVal = this._aliases[key] || '';
+    this._renameMsg = '';
+    this._render();
+    setTimeout(() => {
+      const inp = this.shadowRoot && this.shadowRoot.querySelector('[data-rename-input]');
+      if (inp) { inp.focus(); inp.select(); }
+    }, 0);
+  }
+
+  _commitRename(reset) {
+    const key = this._renameKey;
+    if (!key) return;
+    const d = (this._devices || []).find(x => x.key === key);
+    if (!d) { this._renameKey = null; this._render(); return; }
+    const base = d.baseName || FRIENDLY[key] || key;
+    let val = reset ? '' : String(this._renameVal || '').replace(/\s+/g, ' ').trim().slice(0, 24);
+    if (val === base) val = '';
+    if (val) this._aliases[key] = val; else delete this._aliases[key];
+    this._renameKey = null;
+    this._renameVal = '';
+    this._renameMsg = '';
+    this._savePrefs();
+    this._applyAliases();
+    this._render();
+  }
+
+  _openDetail(key) {
+    const d = (this._devices || []).find(x => x.key === key);
+    if (!d) return;
+    this._settingsOpen = false;
+    this._setMsg = '';
+    this._renameKey = null;
+    this._renameVal = '';
+    this._renameMsg = '';
+    this._detailKey = key;
+    this._detailRange = 'today';
+    this._render();
+    try {
+      const top = this.getBoundingClientRect().top + (window.pageYOffset || 0) - 16;
+      window.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+    } catch (e) { /* ignore */ }
+  }
+
+  _closeDetail() {
+    this._detailKey = null;
+    this._detail = null;
+    this._detailRange = 'today';
+    this._render();
+    try {
+      const top = this.getBoundingClientRect().top + (window.pageYOffset || 0) - 16;
+      window.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+    } catch (e) { /* ignore */ }
   }
 
   _selectDevice(key) {
@@ -1738,9 +2151,9 @@ class NetworkTrafficCard extends HTMLElement {
     const rows = [
       ['网络流量导出', R.label, R.rangeText],
       [],
-      ['设备', '下载(GB)', '上传(GB)', '合计(GB)', '占比(%)'],
+      ['设备', '接入方式', '下载(GB)', '上传(GB)', '合计(GB)', '占比(%)'],
     ];
-    v.devStats.forEach(st => rows.push([st.dev.name, st.dl.toFixed(6), st.ul.toFixed(6), st.total.toFixed(6), st.pct.toFixed(2)]));
+    v.devStats.forEach(st => rows.push([st.dev.name, accessText(v.track && v.track[st.dev.key]), st.dl.toFixed(6), st.ul.toFixed(6), st.total.toFixed(6), st.pct.toFixed(2)]));
     rows.push([], ['时间', '下载(GB)', '上传(GB)']);
     v.shown.labels.forEach((lb, i) => rows.push([lb, (v.shown.dl[i] || 0).toFixed(6), (v.shown.ul[i] || 0).toFixed(6)]));
     const csv = '\ufeff' + rows.map(r => r.map(c => `"${String(c == null ? '' : c).replace(/"/g, '""')}"`).join(',')).join('\r\n');
@@ -2027,10 +2440,16 @@ class NetworkTrafficCard extends HTMLElement {
     .on-dot.off { background: #64748b; box-shadow: none; }
     .on-ic { width: 24px; height: 24px; border-radius: 7px; display: grid; place-items: center; flex: none; }
     .on-name { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0; }
-    .band { flex: none; font-size: 10px; font-weight: 700; letter-spacing: .3px; padding: 1px 6px; border-radius: 6px; line-height: 1.5; }
+    .band {
+      flex: none; display: inline-flex; align-items: center; gap: 3px;
+      font-size: 10px; font-weight: 700; letter-spacing: .2px; padding: 1px 6px; border-radius: 6px; line-height: 1.5; white-space: nowrap;
+    }
     .band.b5 { color: #7fe3d6; background: rgba(66,201,186,.14); border: 1px solid rgba(66,201,186,.3); }
     .band.b24 { color: #f3c98b; background: rgba(237,182,108,.13); border: 1px solid rgba(237,182,108,.28); }
-    .on-speed { margin-top: 8px; display: flex; gap: 6px; flex-wrap: wrap; font-size: 11.5px; }
+    .band.bw { color: #9ec5ff; background: rgba(96,165,250,.13); border: 1px solid rgba(96,165,250,.3); }
+    .band svg { flex: none; }
+    .on-speed { margin-top: 8px; display: flex; gap: 6px; flex-wrap: wrap; font-size: 11.5px; align-items: center; }
+    .on-speed .band { margin-left: auto; }
     .on-speed .dv { padding: 2px 7px; }
     .on-speed.off-line { color: var(--dim2); font-size: 11.5px; padding: 2px 0; }
     .on-meta { margin-top: 7px; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--dim); min-height: 15px; }
@@ -2082,6 +2501,13 @@ class NetworkTrafficCard extends HTMLElement {
     /* device card online extras (v1.3) */
     .dev-hd .on-dot { margin-left: auto; }
     .dev-live .band { margin-left: auto; }
+    .ren-btn {
+      appearance: none; border: 0; background: transparent; color: var(--dim2); cursor: pointer;
+      width: 22px; height: 22px; border-radius: 6px; display: inline-grid; place-items: center; flex: none; padding: 0;
+      transition: color .16s, background .16s;
+    }
+    .ren-btn:hover { color: #cfe0ff; background: rgba(79,140,255,.16); }
+    .on-top .ren-btn { margin-left: 2px; }
     .dev-meta { margin-top: 7px; display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--dim); flex-wrap: wrap; }
     .dev-meta .off-txt { color: var(--dim2); }
     .dev-meta .on-sig em { font-style: normal; font-size: 10.5px; color: var(--dim); }
@@ -2167,10 +2593,97 @@ class NetworkTrafficCard extends HTMLElement {
     .set-note { margin-top: 8px; font-size: 11.5px; line-height: 1.65; color: var(--dim2); }
     .set-ft { display: flex; justify-content: space-between; gap: 8px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,.06); }
 
+    /* rename device dialog (v1.6) */
+    .rn-mask {
+      position: fixed; inset: 0; z-index: 9999; background: rgba(4,8,14,.68);
+      display: grid; place-items: center; padding: 16px;
+    }
+    .rn-pop {
+      width: 440px; max-width: 100%; max-height: calc(100vh - 32px); overflow: auto;
+      background: #0e1622; border: 1px solid rgba(126,172,255,.3); border-radius: 16px;
+      box-shadow: 0 26px 80px rgba(0,0,0,.65); padding: 16px 18px 14px;
+    }
+    .rn-info {
+      display: grid; gap: 6px; padding: 10px 12px; border-radius: 10px;
+      background: rgba(255,255,255,.035); border: 1px solid rgba(255,255,255,.07); font-size: 12px;
+    }
+    .rn-info > div { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; min-width: 0; }
+    .rn-info span { color: var(--dim2); flex: none; }
+    .rn-info b { color: var(--txt); font-weight: 600; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .rn-info b.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; }
+    .rn-input {
+      width: 100%; background: rgba(255,255,255,.05); border: 1px solid rgba(126,172,255,.32); color: var(--txt);
+      border-radius: 10px; padding: 9px 11px; font: inherit; font-size: 14px; outline: none;
+    }
+    .rn-input:focus { border-color: rgba(126,172,255,.75); box-shadow: 0 0 0 3px rgba(79,140,255,.16); }
+    .rn-input::placeholder { color: var(--dim2); }
+    .rn-hint { margin-top: 8px; font-size: 11.5px; line-height: 1.65; color: var(--dim2); }
+    .rn-ft-r { display: flex; gap: 8px; }
+
+    /* device detail view (v1.7) */
+    .dt-top { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+    .dt-crumb { font-size: 12px; color: var(--dim2); }
+    .dt-hero {
+      display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+      padding: 18px 20px; border-radius: 18px; border: 1px solid var(--line); margin-bottom: 14px;
+      background: linear-gradient(160deg, rgba(79,140,255,.13), rgba(255,255,255,.018) 58%);
+    }
+    .dt-id { display: flex; align-items: center; gap: 14px; min-width: 0; }
+    .dt-ic { width: 56px; height: 56px; border-radius: 16px; display: grid; place-items: center; flex: none; border: 1px solid rgba(255,255,255,.08); }
+    .dt-id-txt { min-width: 0; }
+    .dt-id-txt h1 { display: flex; align-items: center; gap: 6px; font-size: 23px; font-weight: 800; letter-spacing: .3px; word-break: break-word; }
+    .dt-ren { width: 26px; height: 26px; }
+    .dt-sub { margin-top: 7px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12.5px; color: var(--dim); }
+    .dt-on { display: inline-flex; align-items: center; gap: 5px; color: #86efac; font-weight: 600; font-size: 12px; }
+    .dt-on i { width: 7px; height: 7px; border-radius: 50%; background: #34d399; box-shadow: 0 0 8px rgba(52,211,153,.9); }
+    .dt-on.off { color: var(--dim2); }
+    .dt-on.off i { background: #64748b; box-shadow: none; }
+    .dt-live { display: flex; gap: 10px; flex-wrap: wrap; }
+    .dt-lv { min-width: 118px; padding: 10px 14px; border-radius: 12px; background: rgba(255,255,255,.035); border: 1px solid var(--line); }
+    .dt-lv span { display: block; font-size: 11px; color: var(--dim2); }
+    .dt-lv b { display: block; margin-top: 3px; font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .dt-lv.dl b { color: #a9c6ff; }
+    .dt-lv.ul b { color: #8ff0e4; }
+    .dt-kpis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
+    .dt-kpi {
+      appearance: none; text-align: left; font: inherit; color: var(--txt); cursor: pointer; min-width: 0;
+      border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px;
+      background: linear-gradient(165deg, rgba(255,255,255,.045), rgba(255,255,255,.012));
+      transition: border-color .16s, background .16s, transform .16s;
+    }
+    .dt-kpi:hover { border-color: rgba(126,172,255,.42); transform: translateY(-1px); }
+    .dt-kpi.on { border-color: rgba(79,140,255,.66); background: linear-gradient(165deg, rgba(79,140,255,.17), rgba(255,255,255,.02)); box-shadow: 0 0 0 1px rgba(79,140,255,.2); }
+    .dt-kpi-h { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--dim); font-weight: 600; }
+    .dt-kpi-h i { width: 7px; height: 7px; border-radius: 2px; flex: none; }
+    .dt-kpi-v { display: block; margin-top: 6px; font-size: 20px; font-weight: 800; letter-spacing: .2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+    .dt-kpi-s { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 5px; font-size: 11px; }
+    .dt-kpi-s em { font-style: normal; font-variant-numeric: tabular-nums; }
+    .dt-kpi-s .dl { color: #8fb4ff; }
+    .dt-kpi-s .ul { color: #7fe3d6; }
+    .dt-kpi-bar { display: flex; height: 4px; border-radius: 2px; overflow: hidden; background: rgba(255,255,255,.07); margin-top: 8px; }
+    .dt-kpi-bar i { display: block; height: 100%; }
+    .dt-main { margin-bottom: 14px; }
+    .dt-tools { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .dt-info { display: grid; padding-top: 2px; }
+    .dt-kv { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 2px; border-bottom: 1px solid rgba(255,255,255,.055); font-size: 12.5px; }
+    .dt-kv:last-child { border-bottom: 0; }
+    .dt-kv > span { color: var(--dim2); flex: none; }
+    .dt-kv > b { color: var(--txt); font-weight: 600; display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; min-width: 0; text-align: right; }
+    .dt-kv .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; color: #cbd5e1; font-weight: 500; word-break: break-all; }
+    .dt-ssid { color: var(--dim); font-weight: 500; }
+    .dt-muted { color: var(--dim2); font-weight: 500; }
+    .dt-sig { display: inline-flex; align-items: center; gap: 5px; }
+    .dt-sig em { font-style: normal; font-size: 11px; color: var(--dim); }
+    .chart-wrap[data-chart="detail"] { min-height: 320px; }
+    .chart-wrap[data-chart="detail-year"] { min-height: 220px; }
+    .selbar .dt-open { margin-left: auto; }
+    .selbar .dt-open + .back { margin-left: 0; }
+
     @media (max-width: 1150px) {
       .row-main { grid-template-columns: minmax(0, 1fr); }
       .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .rt-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .dt-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     }
     @media (max-width: 760px) {
       .nt { padding: 16px 14px 14px; border-radius: 16px; }
@@ -2187,6 +2700,13 @@ class NetworkTrafficCard extends HTMLElement {
       .panel { padding: 14px 14px 10px; }
       .hd-r { width: 100%; }
       .set-pop { top: 10px; left: 10px; right: 10px; width: auto; max-height: calc(100% - 20px); }
+      .dt-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .dt-hero { padding: 14px 14px; }
+      .dt-id-txt h1 { font-size: 19px; }
+      .dt-live { width: 100%; }
+      .dt-lv { flex: 1 1 0; min-width: 0; }
+      .dt-tools { width: 100%; justify-content: space-between; }
+      .selbar .dt-open { margin-left: 0; }
     }
     `;
   }
