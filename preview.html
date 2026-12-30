@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>预览 · 网络流量监控</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #0f131a; }
+  body { padding: 18px; }
+  network-traffic-card { display: block; }
+</style>
+</head>
+<body>
+<network-traffic-card id="card"></network-traffic-card>
+<script src="network-traffic-card.js"></script>
+<script>
+/* ---------- mock 数据（仅本地预览用） ---------- */
+const PREFIX = 'sensor.xiaomilu_you_qi_be6500_';
+const DEV = [
+  { key: 'wu', label: 'wu', ids: ['wu', 'wu_2', 'wu_3', 'wu_4'], w: 7, mac: '4C:03:4F:D9:1B:4C', ip: '192.168.1.221', band: '5G', sig: 65, sec: 3312 },
+  { key: '树莓派5', label: '树莓派5', ids: ['shu_mei_pai_5', 'shu_mei_pai_5_2', 'shu_mei_pai_5_3', 'shu_mei_pai_5_4'], w: 1.2, mac: '2C:CF:67:36:67:DA', ip: '192.168.1.102', band: '5G', sig: 90, sec: 3421 },
+  { key: 'OPPO-A5', label: 'OPPO-A5', ids: ['oppo_a5', 'oppo_a5_2', 'oppo_a5_3', 'oppo_a5_4'], w: 2.2, mac: '1C:42:7D:3F:8C:17', ip: '192.168.1.188', band: '2.4G', sig: 80, sec: 3398 },
+  { key: 'mxiang_camera_c500ch', label: 'mxiang_camera_c500ch', ids: ['mxiang_camera_c500ch_4', 'mxiang_camera_c500ch', 'mxiang_camera_c500ch_2', 'mxiang_camera_c500ch_3'], w: 1.1, mac: '44:37:0B:1A:58:57', ip: '192.168.1.214', band: '2.4G', sig: 94, sec: 3401 },
+  { key: 'xiaomi-plug-04_mibtD7DB', label: 'xiaomi-plug-04_mibtD7DB', ids: ['xiaomi_plug_04_mibtd7db', 'xiaomi_plug_04_mibtd7db_2', 'xiaomi_plug_04_mibtd7db_3', 'xiaomi_plug_04_mibtd7db_4'], w: 0.02, mac: '98:E0:81:19:D7:DB', ip: '192.168.1.237', band: '2.4G', sig: 94, sec: 3402 },
+  { key: 'lumi-acpartner-mcn02_miap28A8', label: 'lumi-acpartner-mcn02_miap28A8', ids: ['lumi_acpartner_mcn02_miap28a8', 'lumi_acpartner_mcn02_miap28a8_2', 'lumi_acpartner_mcn02_miap28a8_3', 'lumi_acpartner_mcn02_miap28a8_4'], w: 0.01, mac: 'E4:FE:43:44:28:A8', ip: '192.168.1.76', band: '2.4G', sig: 68, sec: 3387 },
+  { key: 'cuco-plug-v3_mibtA536', label: 'cuco-plug-v3_mibtA536', ids: ['cuco_plug_v3_mibta536', 'cuco_plug_v3_mibta536_2', 'cuco_plug_v3_mibta536_3', 'cuco_plug_v3_mibta536_4'], w: 0.03, mac: '14:D8:81:76:A5:36', ip: '192.168.1.177', band: '2.4G', sig: 88, sec: 2573 },
+  { key: '未知设备100', label: '未知设备100', ids: ['wei_zhi_she_bei_100', 'wei_zhi_she_bei_100_2', 'wei_zhi_she_bei_100_3', 'wei_zhi_she_bei_100_4'], w: 0.01, mac: '00:95:69:79:1C:E8', ip: '192.168.1.100', band: '2.4G', sig: 99, sec: 3390 },
+  { key: '小米17Pro-1', label: '小米17Pro-1', ids: ['xiao_mi_17pro_1', 'xiao_mi_17pro_1_2', 'xiao_mi_17pro_1_3', 'xiao_mi_17pro_1_4'], w: 0.9, mac: '12:C1:C6:C8:1F:C3', offline: true },
+  { key: '小米17Pro-2', label: '小米17Pro-2', ids: ['xiao_mi_17pro_2', 'xiao_mi_17pro_2_2', 'xiao_mi_17pro_2_3', 'xiao_mi_17pro_2_4'], w: 0.8, mac: 'DE:E1:07:48:3F:BA', offline: true },
+];
+
+function rng(seed) {
+  let s = seed >>> 0;
+  return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
+}
+const rand = rng(20261230);
+const rnd = (a, b) => a + (b - a) * rand();
+
+const now = new Date();
+const today0 = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+const DAY = 86400e3;
+
+const stats = { hour: {}, day: {}, month: {}, '5minute': {} };
+
+/* ---- 设备 id 列表 ---- */
+const wanIds = { tdl: PREFIX + 'download_total', tul: PREFIX + 'upload_total' };
+const allDevs = DEV.map(d => ({
+  ...d,
+  dl_speed: PREFIX + d.ids[0], ul_speed: PREFIX + d.ids[1],
+  dl_total: PREFIX + d.ids[2], ul_total: PREFIX + d.ids[3],
+}));
+
+/* ---- 每日 ---- */
+const daySeries = {};
+function pushDay(id, start, change) {
+  (daySeries[id] = daySeries[id] || []).push({ start, end: start + DAY, change: Math.round(change * 1e4) / 1e4 });
+}
+for (let k = 89; k >= 0; k--) {
+  const s = today0 - k * DAY;
+  const weekend = [0, 6].includes(new Date(s).getDay());
+  let wanDl = 0, wanUl = 0;
+  for (const d of allDevs) {
+    const dl = d.w * rnd(0.55, 1.35) * (weekend ? 1.15 : 1);
+    const ul = dl * rnd(0.12, 0.3);
+    pushDay(d.dl_total, s, dl);
+    pushDay(d.ul_total, s, ul);
+    wanDl += dl; wanUl += ul;
+  }
+  wanDl += rnd(0.2, 0.6); wanUl += rnd(0.05, 0.15);
+  pushDay(wanIds.tdl, s, wanDl);
+  pushDay(wanIds.tul, s, wanUl);
+}
+
+/* ---- 今日每小时 ---- */
+const curH = now.getHours();
+const hourSeries = {};
+function pushHour(id, start, change) {
+  (hourSeries[id] = hourSeries[id] || []).push({ start, end: start + 3600e3, change: Math.round(change * 1e5) / 1e5 });
+}
+for (let h = 0; h <= curH; h++) {
+  const s = today0 + h * 3600e3;
+  const active = (h >= 8 && h <= 23) ? 1 : 0.25;
+  let wanDl = 0, wanUl = 0;
+  for (const d of allDevs) {
+    const dl = d.w * rnd(0.04, 0.09) * active;
+    const ul = dl * rnd(0.12, 0.3);
+    pushHour(d.dl_total, s, dl);
+    pushHour(d.ul_total, s, ul);
+    wanDl += dl; wanUl += ul;
+  }
+  wanDl += 0.03; wanUl += 0.01;
+  pushHour(wanIds.tdl, s, wanDl);
+  pushHour(wanIds.tul, s, wanUl);
+}
+
+/* ---- 月度（近 24 个月） ---- */
+const monthSeries = {};
+function pushMonth(id, s, e, change) {
+  (monthSeries[id] = monthSeries[id] || []).push({ start: s, end: e, change: Math.round(change * 1e3) / 1e3 });
+}
+for (let k = 23; k >= 0; k--) {
+  const d0 = new Date(now.getFullYear(), now.getMonth() - k, 1);
+  const s = d0.getTime(), e = new Date(d0.getFullYear(), d0.getMonth() + 1, 1).getTime();
+  const isCur = k === 0;
+  const frac = isCur ? (now.getDate() / new Date(d0.getFullYear(), d0.getMonth() + 1, 0).getDate()) : 1;
+  let wanDl = 0, wanUl = 0;
+  for (const d of allDevs) {
+    const dl = d.w * 30 * rnd(0.6, 1.2) * frac;
+    const ul = dl * rnd(0.13, 0.28);
+    pushMonth(d.dl_total, s, e, dl);
+    pushMonth(d.ul_total, s, e, ul);
+    wanDl += dl; wanUl += ul;
+  }
+  wanDl += 12 * frac; wanUl += 3 * frac;
+  pushMonth(wanIds.tdl, s, e, wanDl);
+  pushMonth(wanIds.tul, s, e, wanUl);
+}
+
+/* ---- 5 分钟实时（近 3 小时） ---- */
+const rtSeries = {};
+function pushRt(id, start, mean) {
+  (rtSeries[id] = rtSeries[id] || []).push({ start, end: start + 300e3, mean: Math.round(mean * 1e6) / 1e6, change: null });
+}
+const tNow = Math.floor(now.getTime() / 300e3) * 300e3;
+for (let k = 35; k >= 0; k--) {
+  const s = tNow - k * 300e3;
+  const phase = Math.sin((36 - k) / 5) * 0.5 + 0.5;
+  const spike = (k === 20 || k === 21) ? 2.4 : 1;
+  const wanDl = (0.25 + phase * 2.6) * spike * rnd(0.8, 1.25);
+  const wanUl = (0.06 + phase * 0.5) * rnd(0.8, 1.25);
+  pushRt(PREFIX + 'download_speed', s, wanDl);
+  pushRt(PREFIX + 'upload_speed', s, wanUl);
+  for (const d of allDevs) {
+    const share = d.w / 12;
+    pushRt(d.dl_speed, s, wanDl * share * rnd(0.6, 1.4));
+    pushRt(d.ul_speed, s, wanUl * share * rnd(0.6, 1.4));
+  }
+}
+
+/* ---- 今日 5 分钟 change（由小时值拆分成 5 分钟桶） ---- */
+const min5Series = {};
+for (const id of Object.keys(hourSeries)) {
+  min5Series[id] = [];
+  for (const h of hourSeries[id]) {
+    const part = h.change / 12;
+    for (let j = 0; j < 12; j++) {
+      const s = h.start + j * 300e3;
+      if (s > now.getTime()) break;
+      min5Series[id].push({ start: s, end: s + 300e3, change: Math.round(part * rnd(0.6, 1.4) * 1e6) / 1e6 });
+    }
+  }
+}
+
+/* ---- states ---- */
+const states = {};
+function st(id, val, unit, name) {
+  states[id] = { entity_id: id, state: String(val), attributes: { friendly_name: name, unit_of_measurement: unit } };
+}
+const lastRt = (id) => { const a = rtSeries[id] || []; return a.length ? a[a.length - 1].mean : 0; };
+const sumAll = (id) => (daySeries[id] || []).reduce((a, b) => a + b.change, 0);
+const FN = 'Xiaomi路由器BE6500 ';
+st(PREFIX + 'download_speed', lastRt(PREFIX + 'download_speed').toFixed(4), 'MB/s', FN + '下载速率');
+st(PREFIX + 'upload_speed', lastRt(PREFIX + 'upload_speed').toFixed(4), 'MB/s', FN + '上传速率');
+st(PREFIX + 'download_total', (120 + sumAll(wanIds.tdl)).toFixed(2), 'GB', FN + '累计下载');
+st(PREFIX + 'upload_total', (30 + sumAll(wanIds.tul)).toFixed(2), 'GB', FN + '累计上传');
+st(PREFIX + 'online_devices', 8, 'devices', FN + '在线设备数');
+Object.assign(states[PREFIX + 'online_devices'].attributes, {
+  state_class: 'measurement', total_devices: 10, offline_devices: 2, uptime: 3679,
+  wan: { link: true, status: true, wan_type: 'dhcp', ip: '192.168.66.161', gateway: '192.168.66.1', dns: '192.168.66.1', uptime: 3595, ipv6: [], ipv6_up: true },
+  wifi: [
+    { ssid: 'WU', band: '2.4G', channel: 6, mode: '11ax', encryption: 'psk2', clients: 6 },
+    { ssid: 'WU_5G', band: '5G', channel: 40, mode: '11ax', encryption: 'psk2', clients: 2 },
+  ],
+});
+st(PREFIX + 'cpu_load', 0, '%', FN + 'CPU 负载');
+Object.assign(states[PREFIX + 'cpu_load'].attributes, { cores: 4, frequency: '1100MHz' });
+st(PREFIX + 'memory_usage', 52, '%', FN + '内存使用率');
+Object.assign(states[PREFIX + 'memory_usage'].attributes, { total_memory: '512MB' });
+st(PREFIX + 'temperature', 'unknown', '°C', FN + '温度');
+st(PREFIX + 'speed_top5', 4475, null, FN + '网速 TOP5');
+for (const d of allDevs) {
+  const p = FN + d.label;
+  st(d.dl_speed, lastRt(d.dl_speed).toFixed(4), 'MB/s', p + ' 下载速率');
+  st(d.ul_speed, lastRt(d.ul_speed).toFixed(4), 'MB/s', p + ' 上传速率');
+  st(d.dl_total, (1 + sumAll(d.dl_total)).toFixed(4), 'GB', p + ' 累计下载');
+  st(d.ul_total, (0.2 + sumAll(d.ul_total)).toFixed(4), 'GB', p + ' 累计上传');
+  for (const id of [d.dl_speed, d.ul_speed, d.dl_total, d.ul_total]) {
+    if (states[id]) states[id].attributes.mac = d.mac;
+    if (states[id]) states[id].attributes.ip = d.offline ? '' : d.ip;
+  }
+  /* 设备追踪器（真实环境由 HA 集成提供） */
+  const tid = 'device_tracker.' + d.ids[0];
+  const online = !d.offline;
+  states[tid] = {
+    entity_id: tid,
+    state: online ? 'home' : 'not_home',
+    attributes: {
+      friendly_name: d.label, source_type: 'router', mac: d.mac, ip: online ? d.ip : '',
+      upload_speed: online ? Math.round(lastRt(d.ul_speed) * 1e6) : 0,
+      download_speed: online ? Math.round(lastRt(d.dl_speed) * 1e6) : 0,
+      upload_total: Math.round(sumAll(d.ul_total) * 1e9),
+      download_total: Math.round(sumAll(d.dl_total) * 1e9),
+      max_upload_speed: online ? Math.round(d.w * 0.5e6) : 0,
+      max_download_speed: online ? Math.round(d.w * 2e6) : 0,
+      online_seconds: online ? (d.sec || 1200) : 0,
+      band: online ? d.band : undefined,
+      signal: online ? Math.round((d.sig || 60) * 1.27) : undefined,
+      signal_percent: online ? (d.sig || 60) : undefined,
+      ssid: online ? (d.band === '5G' ? 'WU_5G' : 'WU') : undefined,
+    },
+  };
+}
+
+/* ---- mock hass ---- */
+const mockHass = {
+  states,
+  language: 'zh-Hans',
+  callWS: (msg) => {
+    if (msg.type === 'recorder/statistics_during_period') {
+      let src;
+      if (msg.period === '5minute') src = (msg.types || []).includes('change') ? min5Series : rtSeries;
+      else if (msg.period === 'hour') src = hourSeries;
+      else if (msg.period === 'day') src = daySeries;
+      else src = monthSeries;
+      const out = {};
+      for (const id of msg.statistic_ids) {
+        if (src[id]) out[id] = src[id].filter(it => it.start >= Date.parse(msg.start_time));
+      }
+      return Promise.resolve(out);
+    }
+    return Promise.resolve({});
+  },
+};
+
+const card = document.getElementById('card');
+const q = new URLSearchParams(location.search);
+card.setConfig({ period: q.get('preset') || q.get('period') || 'month' });
+if (q.get('chart')) card._settings.chart = q.get('chart');
+card.hass = mockHass;
+if (q.get('custom')) {
+  const dEnd = new Date(); const dStart = new Date(Date.now() - (+q.get('custom') - 1) * 864e5);
+  const f = (d) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  card._custom = { start: f(dStart), end: f(dEnd) };
+  card._rangeKey = 'custom';
+  card._render();
+}
+if (q.get('dev')) { card._selected = q.get('dev'); card._render(); }
+if (q.get('set')) { card._settingsOpen = true; card._render(); }
+if (q.get('debug')) {
+  setTimeout(() => {
+    const sr = card.shadowRoot;
+    const g = (s) => { const e = sr.querySelector(s); return e ? Math.round(e.getBoundingClientRect().width) : -1; };
+    const pre = document.createElement('pre');
+    pre.textContent = JSON.stringify({
+      innerW: innerWidth, docSW: document.documentElement.scrollWidth,
+      cardW: Math.round(card.getBoundingClientRect().width),
+      ntW: g('.nt'), rowMain: g('.row-main'), panel: g('.panel'), wrap: g('.chart-wrap'),
+      svgAttr: (sr.querySelector('.chart-wrap svg') || {}).getAttribute ? sr.querySelector('.chart-wrap svg').getAttribute('width') : '?',
+      kpi: g('.kpi'), kpis: g('.kpis'), dev: g('.dev'), devGrid: g('.dev-grid'),
+    }, null, 1);
+    pre.style.cssText = 'position:fixed;left:0;top:0;z-index:9999;background:#fff;color:#000;font-size:12px;padding:8px;white-space:pre-wrap;width:100%';
+    document.body.appendChild(pre);
+  }, 1200);
+}
+</script>
+</body>
+</html>

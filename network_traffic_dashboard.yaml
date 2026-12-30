@@ -1,0 +1,12 @@
+# 网络流量仪表盘（自定义卡片版）
+# 卡片文件：/config/www/network-traffic-card.js
+# 资源注册：/local/network-traffic-card.js (module)
+title: 网络流量
+views:
+  - title: 网络流量
+    path: overview
+    icon: mdi:router-network
+    type: panel
+    cards:
+      - type: custom:network-traffic-card
+        period: month
