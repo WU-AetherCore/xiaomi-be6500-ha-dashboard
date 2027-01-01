@@ -4,7 +4,7 @@
  * 数据源：HA recorder 长期统计（statistics_during_period）
  */
 
-const VERSION = '2.0.2';
+const VERSION = '2.0.3';
 
 /* ------------------------------------------------------------------ */
 /* 常量                                                                */
@@ -1565,54 +1565,39 @@ class NetworkTrafficCard extends HTMLElement {
     const dp = fmtBytesParts(k.dl), up = fmtBytesParts(k.ul);
     const tot = fmtBytesParts(k.dl + k.ul);
     const totSpark = v.shown.dl.map((x, i) => (x || 0) + ((v.shown.ul || [])[i] || 0));
-    const dlPct = (k.dl + k.ul) > 0 ? (k.dl / (k.dl + k.ul)) * 100 : 50;
     const nonQuick = !QUICK.includes(this._rangeKey);
 
-    // 总流量卡（下载 + 上传合计），放在四张大卡片前面
-    const totalCard = `
-      <div class="kpi-total" title="下载 + 上传合计，来自小米 BE6500 的 WAN 口累计流量（仅统计经过这台路由器的设备；上游光猫 / CPE 自身的流量不计入）">
-        <div class="kt-main">
-          <span class="kt-ic">${icon('pulse', 20)}</span>
-          <div>
-            <div class="kt-name">${this._esc(R.kpi)}总流量</div>
-            <div class="kt-note">下载 + 上传合计 · 路由器 WAN 口</div>
-          </div>
-        </div>
-        <div class="kt-val">${tot.num}<span>${tot.unit}</span></div>
-        <div class="kt-split">
-          <div class="kt-pills">
-            <span class="kt-pill dl">${icon('down', 12)}下载 ${this._esc(fmtBytes(k.dl))}</span>
-            <span class="kt-pill ul">${icon('up', 12)}上传 ${this._esc(fmtBytes(k.ul))}</span>
-          </div>
-          <div class="kt-bar"><i style="width:${dlPct.toFixed(1)}%;background:linear-gradient(90deg,#3f7df0,#7eacff)"></i><i style="width:${(100 - dlPct).toFixed(1)}%;background:linear-gradient(90deg,#2bb8a7,#6fe6d6)"></i></div>
-        </div>
-        <div class="kt-spark">${buildSpark(totSpark, C.orange, 150, 40, 'sp_tot')}</div>
-      </div>`;
-
+    // 总流量卡（下载 + 上传合计），与四张 KPI 卡同一排单行显示
     const kpiCards = `
+      <div class="kpi total" style="--glow:rgba(245,176,65,.24)" title="下载 + 上传合计，来自小米 BE6500 的 WAN 口累计计数器；受路由器硬件加速漏计影响，显示值会低于实际用量（运营商统计通常更接近真实值），详见 README FAQ Q14">
+        <div class="kpi-top"><span class="kpi-ic">${icon('pulse', 18)}</span>${this._esc(R.kpi)}总流量</div>
+        <div class="kpi-val">${tot.num}<span>${tot.unit}</span></div>
+        <div class="kpi-sub kt-sub"><b class="dl">↓ ${this._esc(fmtBytes(k.dl))}</b><b class="ul">↑ ${this._esc(fmtBytes(k.ul))}</b></div>
+        <div class="kpi-spark">${buildSpark(totSpark, C.orange, 96, 34, 'sp_tot')}</div>
+      </div>
       <div class="kpi dl" style="--glow:rgba(79,140,255,.26)">
         <div class="kpi-top"><span class="kpi-ic">${icon('down', 18)}</span>${this._esc(R.kpi)}下载</div>
         <div class="kpi-val">${dp.num}<span>${dp.unit}</span></div>
         <div class="kpi-sub">${this._esc(k.subDl)}</div>
-        <div class="kpi-spark">${buildSpark(v.shown.dl, C.dl, 104, 36, 'sp_dl')}</div>
+        <div class="kpi-spark">${buildSpark(v.shown.dl, C.dl, 96, 34, 'sp_dl')}</div>
       </div>
       <div class="kpi ul" style="--glow:rgba(66,201,186,.20)">
         <div class="kpi-top"><span class="kpi-ic">${icon('up', 18)}</span>${this._esc(R.kpi)}上传</div>
         <div class="kpi-val">${up.num}<span>${up.unit}</span></div>
         <div class="kpi-sub">${this._esc(k.subUl)}</div>
-        <div class="kpi-spark">${buildSpark(v.shown.ul, C.ul, 104, 36, 'sp_ul')}</div>
+        <div class="kpi-spark">${buildSpark(v.shown.ul, C.ul, 96, 34, 'sp_ul')}</div>
       </div>
       <div class="kpi dl" style="--glow:rgba(79,140,255,.26)">
         <div class="kpi-top"><span class="kpi-ic">${icon('down', 18)}</span>当前下载速率</div>
         <div class="kpi-val"><span class="kpi-num" data-live="wan_dl_num">--</span><span data-live="wan_dl_unit">KB/s</span></div>
         <div class="kpi-sub">近 1 小时峰值 ${fmtSpeed(k.rtDlPeak)}</div>
-        <div class="kpi-spark">${buildSpark(k.rtDlSpark, C.dl, 104, 36, 'sp_rdl')}</div>
+        <div class="kpi-spark">${buildSpark(k.rtDlSpark, C.dl, 96, 34, 'sp_rdl')}</div>
       </div>
       <div class="kpi ul" style="--glow:rgba(66,201,186,.20)">
         <div class="kpi-top"><span class="kpi-ic">${icon('up', 18)}</span>当前上传速率</div>
         <div class="kpi-val"><span class="kpi-num" data-live="wan_ul_num">--</span><span data-live="wan_ul_unit">KB/s</span></div>
         <div class="kpi-sub">近 1 小时峰值 ${fmtSpeed(k.rtUlPeak)}</div>
-        <div class="kpi-spark">${buildSpark(k.rtUlSpark, C.ul, 104, 36, 'sp_rul')}</div>
+        <div class="kpi-spark">${buildSpark(k.rtUlSpark, C.ul, 96, 34, 'sp_rul')}</div>
       </div>`;
 
     const seg = (act, cur, opts) => `<div class="seg">${opts.map(([val, txt]) =>
@@ -1851,8 +1836,7 @@ class NetworkTrafficCard extends HTMLElement {
       main = `${this._netPanelHtml()}${this._policyPanelHtml(polDevs)}${routerPanel}`;
     } else {
       main = `${selBar}
-      ${totalCard}
-      <section class="kpis">${kpiCards}</section>
+      <div class="kpi-zone"><section class="kpis">${kpiCards}</section></div>
       <section class="row-main">
         <div class="panel">
           <div class="panel-hd">
@@ -3068,49 +3052,12 @@ class NetworkTrafficCard extends HTMLElement {
     .seg.small button { padding: 5px 12px; font-size: 12px; }
 
     /* KPI */
-    .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-bottom: 14px; }
-    .kpi-total {
-      position: relative; overflow: hidden; display: flex; align-items: center; gap: 20px; flex-wrap: wrap;
-      border-radius: 18px; padding: 16px 22px; margin-bottom: 14px; min-height: 104px;
-      border: 1px solid rgba(245,176,65,.40);
-      background: linear-gradient(120deg, rgba(245,170,70,.18), rgba(79,140,255,.07) 55%, rgba(255,255,255,.02) 92%);
-    }
-    .kpi-total::before {
-      content: ''; position: absolute; left: 0; top: 16px; bottom: 16px; width: 4px; border-radius: 0 4px 4px 0;
-      background: linear-gradient(180deg, #f0a63c, #ffd38a); z-index: 2;
-    }
-    .kpi-total::after {
-      content: ''; position: absolute; width: 220px; height: 220px; right: -60px; top: -90px; border-radius: 50%;
-      background: radial-gradient(circle, rgba(245,176,65,.20), transparent 70%); pointer-events: none;
-    }
-    .kt-main { display: flex; align-items: center; gap: 12px; flex: none; position: relative; z-index: 1; }
-    .kt-ic {
-      width: 42px; height: 42px; border-radius: 13px; display: grid; place-items: center; flex: none; color: #fff;
-      background: linear-gradient(135deg, #c9772a, #f5b64d); box-shadow: 0 4px 14px rgba(245,176,65,.38);
-    }
-    .kt-name { font-size: 15.5px; font-weight: 800; color: #ffd39a; letter-spacing: .4px; white-space: nowrap; }
-    .kt-note { margin-top: 4px; font-size: 11.5px; color: #9a8f80; white-space: nowrap; }
-    .kt-val {
-      font-size: 40px; font-weight: 800; line-height: 1; letter-spacing: -.5px; color: var(--txt);
-      font-variant-numeric: tabular-nums; white-space: nowrap; position: relative; z-index: 1;
-    }
-    .kt-val > span { font-size: 15px; font-weight: 500; color: #f3cb96; margin-left: 5px; letter-spacing: 0; }
-    .kt-split { margin-left: auto; display: flex; flex-direction: column; gap: 8px; min-width: 210px; position: relative; z-index: 1; }
-    .kt-pills { display: flex; gap: 8px; flex-wrap: wrap; }
-    .kt-pill {
-      display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 999px;
-      font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap;
-    }
-    .kt-pill svg { flex: none; }
-    .kt-pill.dl { color: #a9c6ff; background: rgba(79,140,255,.13); border: 1px solid rgba(79,140,255,.28); }
-    .kt-pill.ul { color: #6fe6d6; background: rgba(66,201,186,.12); border: 1px solid rgba(66,201,186,.26); }
-    .kt-bar { display: flex; height: 6px; border-radius: 3px; overflow: hidden; background: rgba(255,255,255,.07); }
-    .kt-bar i { display: block; height: 100%; }
-    .kt-spark { position: relative; z-index: 1; flex: none; opacity: .95; }
+    .kpi-zone { container-type: inline-size; }
+    .kpis { display: grid; grid-template-columns: 1.25fr repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
     .kpi {
-      position: relative; overflow: hidden; border-radius: 18px; padding: 18px 20px 16px;
+      position: relative; overflow: hidden; border-radius: 18px; padding: 16px 16px 14px;
       background: linear-gradient(160deg, rgba(255,255,255,.052), rgba(255,255,255,.018));
-      border: 1px solid var(--line); min-height: 156px;
+      border: 1px solid var(--line); min-height: 156px; min-width: 0;
     }
     .kpi::after {
       content: ''; position: absolute; width: 190px; height: 190px; right: -64px; top: -74px;
@@ -3119,6 +3066,14 @@ class NetworkTrafficCard extends HTMLElement {
     }
     .kpi.dl { border-color: rgba(79,140,255,.34); background: linear-gradient(160deg, rgba(79,140,255,.15), rgba(255,255,255,.02) 62%); }
     .kpi.ul { border-color: rgba(66,201,186,.32); background: linear-gradient(160deg, rgba(66,201,186,.13), rgba(255,255,255,.02) 62%); }
+    .kpi.total {
+      border-color: rgba(245,176,65,.40);
+      background: linear-gradient(160deg, rgba(245,170,70,.17), rgba(79,140,255,.06) 55%, rgba(255,255,255,.02) 85%);
+    }
+    .kpi.total::before {
+      content: ''; position: absolute; left: 0; top: 16px; bottom: 16px; width: 4px; border-radius: 0 4px 4px 0; z-index: 2;
+      background: linear-gradient(180deg, #f0a63c, #ffd38a);
+    }
     .kpi.dl::before, .kpi.ul::before {
       content: ''; position: absolute; left: 0; top: 16px; bottom: 16px; width: 4px; border-radius: 0 4px 4px 0; z-index: 2;
     }
@@ -3126,23 +3081,38 @@ class NetworkTrafficCard extends HTMLElement {
     .kpi.ul::before { background: linear-gradient(180deg, #2bb8a7, #8ff0e4); }
     .kpi-top {
       display: flex; align-items: center; gap: 10px; font-size: 15.5px; font-weight: 800; letter-spacing: .4px;
-      position: relative; z-index: 1;
+      position: relative; z-index: 1; white-space: nowrap;
     }
     .kpi.dl .kpi-top { color: #a9c6ff; }
     .kpi.ul .kpi-top { color: #6fe6d6; }
+    .kpi.total .kpi-top { color: #ffd39a; }
     .kpi-ic { width: 32px; height: 32px; border-radius: 10px; display: grid; place-items: center; flex: none; color: #fff; }
     .kpi.dl .kpi-ic { background: linear-gradient(135deg, #2f66d8, #5c98ff); box-shadow: 0 4px 14px rgba(79,140,255,.40); }
     .kpi.ul .kpi-ic { background: linear-gradient(135deg, #17998a, #3fd2c1); box-shadow: 0 4px 14px rgba(66,201,186,.34); }
+    .kpi.total .kpi-ic { background: linear-gradient(135deg, #c9772a, #f5b64d); box-shadow: 0 4px 14px rgba(245,176,65,.38); }
     .kpi.dl .kpi-val > span:not(.kpi-num) { color: #9db9ee; }
     .kpi.ul .kpi-val > span:not(.kpi-num) { color: #86d9ce; }
+    .kpi.total .kpi-val > span:not(.kpi-num) { color: #f3cb96; }
     .kpi-val {
       margin-top: 12px; font-size: 34px; font-weight: 700; letter-spacing: -.5px; line-height: 1;
       font-variant-numeric: tabular-nums; position: relative; z-index: 1; white-space: nowrap;
     }
     .kpi-val > span { font-size: 14px; font-weight: 500; color: var(--dim); margin-left: 5px; letter-spacing: 0; }
     .kpi-val > .kpi-num { font-size: 34px; font-weight: 700; color: var(--txt); margin-left: 0; }
-    .kpi-sub { margin-top: 10px; font-size: 12.5px; color: #7d8a9e; position: relative; z-index: 1; }
-    .kpi-spark { position: absolute; right: 16px; bottom: 14px; opacity: .95; z-index: 1; }
+    .kpi-sub { margin-top: 10px; font-size: 12.5px; color: #7d8a9e; position: relative; z-index: 1; white-space: nowrap; }
+    .kt-sub { display: flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
+    .kt-sub b { font-weight: 600; }
+    .kt-sub b.dl { color: #9db9ee; }
+    .kt-sub b.ul { color: #7fdccf; }
+    .kpi-spark { position: absolute; right: 12px; bottom: 12px; opacity: .95; z-index: 1; }
+    /* 单行五卡：卡片区域不够宽时先隐藏迷你图，再不够才折行 */
+    @container (max-width: 1560px) {
+      .kpi-spark { display: none; }
+    }
+    @container (max-width: 900px) {
+      .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .kpi.total { grid-column: 1 / -1; }
+    }
 
     /* panels */
     .row-main { display: grid; grid-template-columns: minmax(0, 1.85fr) minmax(0, 1fr); gap: 14px; margin-bottom: 14px; }
@@ -3691,21 +3661,12 @@ class NetworkTrafficCard extends HTMLElement {
 
     @media (max-width: 1150px) {
       .row-main { grid-template-columns: minmax(0, 1fr); }
-      .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .rt-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .dt-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
       .net-grid { grid-template-columns: minmax(0, 1fr); }
     }
     @media (max-width: 900px) {
       .ctl-grid { grid-template-columns: minmax(0, 1fr); }
-      .kt-spark { display: none; }
-      .kpi-total { gap: 12px 18px; padding: 14px 18px; }
-      .kt-split { min-width: 180px; }
-    }
-    @media (max-width: 760px) {
-      .kt-val { font-size: 32px; }
-      .kt-note { display: none; }
-      .kt-split { min-width: 0; flex: 1 1 100%; margin-left: 0; }
     }
     @media (max-width: 760px) {
       .nt { padding: 16px 14px 14px; border-radius: 16px; }
@@ -3743,10 +3704,8 @@ class NetworkTrafficCard extends HTMLElement {
     }
     @media (max-width: 560px) {
       .kpi-spark { display: none; }
-      .kt-name { font-size: 14px; }
-      .kt-val { font-size: 28px; }
-      .kt-ic { width: 36px; height: 36px; border-radius: 11px; }
-      .kpi-sub { margin-top: 8px; padding-right: 0; }
+      .kpi-sub { margin-top: 8px; padding-right: 0; font-size: 12px; }
+      .kt-sub { flex-wrap: wrap; gap: 2px 8px; white-space: normal; }
       .kpi-val { font-size: 24px; }
       .kpi-val > .kpi-num { font-size: 24px; }
       .kpi-top { font-size: 13px; gap: 7px; }
