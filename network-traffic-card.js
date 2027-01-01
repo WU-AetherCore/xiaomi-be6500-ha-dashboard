@@ -4,7 +4,7 @@
  * 数据源：HA recorder 长期统计（statistics_during_period）
  */
 
-const VERSION = '2.0.1';
+const VERSION = '2.0.2';
 
 /* ------------------------------------------------------------------ */
 /* 常量                                                                */
@@ -95,6 +95,7 @@ const ICONS = {
   ban: '<circle cx="12" cy="12" r="9"/><path d="M5.6 5.6l12.8 12.8"/>',
   moon: '<path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/>',
   speed: '<path d="M12 13.5l4.2-4.2"/><path d="M3.5 18a9 9 0 1 1 17 0"/><circle cx="12" cy="13.5" r="1.3"/>',
+  pulse: '<path d="M3 12h4l2.5-6.5 4 13L16 12h5"/>',
   back: '<path d="M15 5l-7 7 7 7"/>',
 };
 
@@ -1562,7 +1563,31 @@ class NetworkTrafficCard extends HTMLElement {
     if (this._detail) return this._detailHtml();
     const v = this._view, R = v.range, k = v.kpi, sel = v.sel, s = v.settings;
     const dp = fmtBytesParts(k.dl), up = fmtBytesParts(k.ul);
+    const tot = fmtBytesParts(k.dl + k.ul);
+    const totSpark = v.shown.dl.map((x, i) => (x || 0) + ((v.shown.ul || [])[i] || 0));
+    const dlPct = (k.dl + k.ul) > 0 ? (k.dl / (k.dl + k.ul)) * 100 : 50;
     const nonQuick = !QUICK.includes(this._rangeKey);
+
+    // 总流量卡（下载 + 上传合计），放在四张大卡片前面
+    const totalCard = `
+      <div class="kpi-total" title="下载 + 上传合计，来自小米 BE6500 的 WAN 口累计流量（仅统计经过这台路由器的设备；上游光猫 / CPE 自身的流量不计入）">
+        <div class="kt-main">
+          <span class="kt-ic">${icon('pulse', 20)}</span>
+          <div>
+            <div class="kt-name">${this._esc(R.kpi)}总流量</div>
+            <div class="kt-note">下载 + 上传合计 · 路由器 WAN 口</div>
+          </div>
+        </div>
+        <div class="kt-val">${tot.num}<span>${tot.unit}</span></div>
+        <div class="kt-split">
+          <div class="kt-pills">
+            <span class="kt-pill dl">${icon('down', 12)}下载 ${this._esc(fmtBytes(k.dl))}</span>
+            <span class="kt-pill ul">${icon('up', 12)}上传 ${this._esc(fmtBytes(k.ul))}</span>
+          </div>
+          <div class="kt-bar"><i style="width:${dlPct.toFixed(1)}%;background:linear-gradient(90deg,#3f7df0,#7eacff)"></i><i style="width:${(100 - dlPct).toFixed(1)}%;background:linear-gradient(90deg,#2bb8a7,#6fe6d6)"></i></div>
+        </div>
+        <div class="kt-spark">${buildSpark(totSpark, C.orange, 150, 40, 'sp_tot')}</div>
+      </div>`;
 
     const kpiCards = `
       <div class="kpi dl" style="--glow:rgba(79,140,255,.26)">
@@ -1826,6 +1851,7 @@ class NetworkTrafficCard extends HTMLElement {
       main = `${this._netPanelHtml()}${this._policyPanelHtml(polDevs)}${routerPanel}`;
     } else {
       main = `${selBar}
+      ${totalCard}
       <section class="kpis">${kpiCards}</section>
       <section class="row-main">
         <div class="panel">
@@ -3043,6 +3069,44 @@ class NetworkTrafficCard extends HTMLElement {
 
     /* KPI */
     .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-bottom: 14px; }
+    .kpi-total {
+      position: relative; overflow: hidden; display: flex; align-items: center; gap: 20px; flex-wrap: wrap;
+      border-radius: 18px; padding: 16px 22px; margin-bottom: 14px; min-height: 104px;
+      border: 1px solid rgba(245,176,65,.40);
+      background: linear-gradient(120deg, rgba(245,170,70,.18), rgba(79,140,255,.07) 55%, rgba(255,255,255,.02) 92%);
+    }
+    .kpi-total::before {
+      content: ''; position: absolute; left: 0; top: 16px; bottom: 16px; width: 4px; border-radius: 0 4px 4px 0;
+      background: linear-gradient(180deg, #f0a63c, #ffd38a); z-index: 2;
+    }
+    .kpi-total::after {
+      content: ''; position: absolute; width: 220px; height: 220px; right: -60px; top: -90px; border-radius: 50%;
+      background: radial-gradient(circle, rgba(245,176,65,.20), transparent 70%); pointer-events: none;
+    }
+    .kt-main { display: flex; align-items: center; gap: 12px; flex: none; position: relative; z-index: 1; }
+    .kt-ic {
+      width: 42px; height: 42px; border-radius: 13px; display: grid; place-items: center; flex: none; color: #fff;
+      background: linear-gradient(135deg, #c9772a, #f5b64d); box-shadow: 0 4px 14px rgba(245,176,65,.38);
+    }
+    .kt-name { font-size: 15.5px; font-weight: 800; color: #ffd39a; letter-spacing: .4px; white-space: nowrap; }
+    .kt-note { margin-top: 4px; font-size: 11.5px; color: #9a8f80; white-space: nowrap; }
+    .kt-val {
+      font-size: 40px; font-weight: 800; line-height: 1; letter-spacing: -.5px; color: var(--txt);
+      font-variant-numeric: tabular-nums; white-space: nowrap; position: relative; z-index: 1;
+    }
+    .kt-val > span { font-size: 15px; font-weight: 500; color: #f3cb96; margin-left: 5px; letter-spacing: 0; }
+    .kt-split { margin-left: auto; display: flex; flex-direction: column; gap: 8px; min-width: 210px; position: relative; z-index: 1; }
+    .kt-pills { display: flex; gap: 8px; flex-wrap: wrap; }
+    .kt-pill {
+      display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 999px;
+      font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap;
+    }
+    .kt-pill svg { flex: none; }
+    .kt-pill.dl { color: #a9c6ff; background: rgba(79,140,255,.13); border: 1px solid rgba(79,140,255,.28); }
+    .kt-pill.ul { color: #6fe6d6; background: rgba(66,201,186,.12); border: 1px solid rgba(66,201,186,.26); }
+    .kt-bar { display: flex; height: 6px; border-radius: 3px; overflow: hidden; background: rgba(255,255,255,.07); }
+    .kt-bar i { display: block; height: 100%; }
+    .kt-spark { position: relative; z-index: 1; flex: none; opacity: .95; }
     .kpi {
       position: relative; overflow: hidden; border-radius: 18px; padding: 18px 20px 16px;
       background: linear-gradient(160deg, rgba(255,255,255,.052), rgba(255,255,255,.018));
@@ -3634,6 +3698,14 @@ class NetworkTrafficCard extends HTMLElement {
     }
     @media (max-width: 900px) {
       .ctl-grid { grid-template-columns: minmax(0, 1fr); }
+      .kt-spark { display: none; }
+      .kpi-total { gap: 12px 18px; padding: 14px 18px; }
+      .kt-split { min-width: 180px; }
+    }
+    @media (max-width: 760px) {
+      .kt-val { font-size: 32px; }
+      .kt-note { display: none; }
+      .kt-split { min-width: 0; flex: 1 1 100%; margin-left: 0; }
     }
     @media (max-width: 760px) {
       .nt { padding: 16px 14px 14px; border-radius: 16px; }
@@ -3671,6 +3743,9 @@ class NetworkTrafficCard extends HTMLElement {
     }
     @media (max-width: 560px) {
       .kpi-spark { display: none; }
+      .kt-name { font-size: 14px; }
+      .kt-val { font-size: 28px; }
+      .kt-ic { width: 36px; height: 36px; border-radius: 11px; }
       .kpi-sub { margin-top: 8px; padding-right: 0; }
       .kpi-val { font-size: 24px; }
       .kpi-val > .kpi-num { font-size: 24px; }
